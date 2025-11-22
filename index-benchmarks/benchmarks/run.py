@@ -10,6 +10,9 @@ import seaborn as sns
 import numpy as np
 import sys
 
+
+
+
 pd.options.display.max_columns = None
 pd.options.display.max_rows = None
 
@@ -61,10 +64,31 @@ class PiBenchExperiment:
 
         result = None
         if not skipped:
+            # Ensure dynamic linker can find dependent shared libraries when invoked via Python
+            env = os.environ.copy()
+            # Derive build directory from wrapper path: .../build/wrappers/lib*_wrapper.so -> .../build
+            build_dir = os.path.abspath(os.path.join(os.path.dirname(self.wrapper_bin), '..'))
+            ld_dirs = [
+                os.path.join(build_dir, 'lib'),
+                os.path.join(build_dir, 'wrappers'),
+                os.path.join(build_dir, 'indexes'),
+                os.path.join(build_dir, 'latches'),
+                os.path.join(build_dir, 'bin'),
+                os.path.join(build_dir, '_deps', 'pibench-build', 'lib'),
+            ]
+            ld_dirs = [d for d in ld_dirs if os.path.isdir(d)]
+            existing_ld = env.get('LD_LIBRARY_PATH', '')
+            # Prepend our paths, keep existing at the end
+            new_ld = ':'.join(ld_dirs + ([existing_ld] if existing_ld else []))
+            env['LD_LIBRARY_PATH'] = new_ld
+            # Optional deep diagnose: set PIBENCH_LD_DEBUG=1 to emit loader traces
+            if env.get('PIBENCH_LD_DEBUG') == '1':
+                env['LD_DEBUG'] = 'libs'
             result = subprocess.run(
-                commands, capture_output=True, text=True,
+                commands, capture_output=True, text=True, env=env,
             )
-            result_text = result.stdout
+            # Combine stdout and stderr so errors (e.g., dlopen failures) are preserved in logs
+            result_text = (result.stdout or '') + (('\n' + result.stderr) if result.stderr else '')
         else:
             with open(os.path.join(data_dir, f'{self.name}.raw', f'{self.index}-{self.kwargs["threads"]}-{ith}.out'), 'r') as f:
                 result_text = f.read()
@@ -92,17 +116,21 @@ class PiBenchExperiment:
             return results
 
         self.results.append(parse_output(result_text))
-        assert(ith == len(self.results))
+        assert (ith == len(self.results))
         if not skipped:
-            with open(os.path.join(data_dir, f'{self.name}.raw', f'{self.index}-{self.kwargs["threads"]}-{ith}.out'), 'w') as f:
-                f.writelines(result.stdout)
+            out_path = os.path.join(
+                data_dir,
+                f'{self.name}.raw',
+                f'{self.index}-{self.kwargs["threads"]}-{ith}.out',
+            )
+            with open(out_path, 'w') as f:
+                f.write(result_text)
 
 
 gl_df_columns = ['exp', 'name'] + [f'{opType}-ratio' for opType in PiBenchExperiment.opTypes] + ['key-type', 'distribution', 'skew-factor'] + ['index', 'thread', 'replicate'] + PiBenchExperiment.finishTypes + [
     f'{opType}-{finishType}' for opType in PiBenchExperiment.opTypes for finishType in PiBenchExperiment.finishTypes]
 
 dataframe = pd.DataFrame(columns=gl_df_columns)
-
 
 def run_all_experiments(expname, name, indexes, labels, threads, dense=True, *args, **kwargs):
     # Don't move this file
@@ -258,7 +286,7 @@ def run_all_experiments(expname, name, indexes, labels, threads, dense=True, *ar
 
     df.reindex(columns=gl_df_columns)
     global dataframe
-    dataframe = dataframe.append(df, ignore_index=True)
+    dataframe = pd.concat([dataframe, df], ignore_index=True)
 
 
 if __name__ == '__main__':

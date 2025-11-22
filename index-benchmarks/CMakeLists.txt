@@ -1,3 +1,16 @@
+# =========================================================================
+# Set the RPATH to ensure we find our custom-built libraries first.
+# This will hardcode the search path into the final executable.
+# =========================================================================
+# Only set RPATH for non-install builds. When installed, the linker should
+# find libraries in standard locations relative to the executable.
+set(CMAKE_BUILD_WITH_INSTALL_RPATH TRUE)
+
+# Add our custom library path to the RPATH.
+# On Linux, the linker will search this path at runtime.
+set(CMAKE_INSTALL_RPATH "/usr/local/lib")
+# =========================================================================
+
 cmake_minimum_required(VERSION 3.11)
 project(omcs)
 include(FetchContent)
