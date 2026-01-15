@@ -6,6 +6,8 @@
 
 #if defined(OMCS_LOCK)
 #include "OMCSImpl.h"
+#elif defined(DOMCS_LOCK)
+#include "DOMCS.h"
 #elif defined(MCSRW_LOCK) || defined(OPT_MCSRW_HYBRID_LOCK)
 #include "MCSRW.h"
 #endif
@@ -19,6 +21,14 @@ using QNode = omcs_impl::OMCSQNode;
 namespace omcs_impl {
 inline OMCSQNode *base_qnode = nullptr;
 }  // namespace omcs_impl
+#elif defined(DOMCS_LOCK)
+namespace offset {
+using Lock = domcs::DOMCSLock;
+using QNode = domcs::DOMCSQNode;
+}  // namespace offset
+namespace domcs {
+inline DOMCSQNode *base_qnode = nullptr;
+}  // namespace domcs
 #elif defined(MCSRW_LOCK) || defined(OPT_MCSRW_HYBRID_LOCK)
 namespace offset {
 using Lock = mcsrw::MCSRWLock;
@@ -34,6 +44,8 @@ namespace offset {
 #ifdef OMCS_OFFSET
 #if defined(OMCS_LOCK)
 using omcs_impl::base_qnode;
+#elif defined(DOMCS_LOCK)
+using domcs::base_qnode;
 #elif defined(MCSRW_LOCK) || defined(OPT_MCSRW_HYBRID_LOCK)
 using mcsrw::base_qnode;
 #endif
@@ -101,7 +113,25 @@ inline QNode *get_qnode(size_t i) {
   new (&qnodes[i]) QNode;
   return &qnodes[i];
 }
-#endif
+
+#ifdef DOMCS_LOCK
+inline thread_local int last_qnode_id = 0;
+inline QNode *get_available_qnode() {
+  assert(qnodes);
+  int qnode_id = (last_qnode_id + 1) % 4;
+  while(true){
+    QNode *qnode = &qnodes[qnode_id];
+    if (!qnode->is_unreusable()) {
+      last_qnode_id = qnode_id;
+      new (qnode) QNode;
+      return qnode;
+    }
+    qnode_id = (qnode_id + 1) % 4;
+  }
+}
+
+#endif // DOMCS_LOCK
+#endif // OMCS_OFFSET
 
 inline void reset_tls_qnodes() {
 #ifdef OMCS_OFFSET

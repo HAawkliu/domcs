@@ -12,6 +12,9 @@ using BTree = btreeolc::BTreeOLC<uint64_t, uint64_t>;
 #elif defined(BTREE_OMCS_LEAF_ONLY)
 #include "indexes/BTreeOLC/BTreeOMCSLeaf.h"
 using BTree = btreeolc::BTreeOMCSLeaf<uint64_t, uint64_t>;
+#elif defined(BTREE_DOMCS_LEAF)
+#include "indexes/BTreeOLC/BTreeDOMCSLeaf.h"
+using BTree = btreeolc::BTreeDOMCSLeaf<uint64_t, uint64_t>;
 #elif defined(BTREE_OMCS_ALL)
 #include "indexes/BTreeOLC/BTreeOMCS.h"
 using BTree = btreeolc::BTreeOMCS<uint64_t, uint64_t>;

@@ -12,6 +12,8 @@
 #elif defined(OPT_MCSRW_HYBRID_LOCK)
 #include "MCSRW.h"
 #include "OMCSImpl.h"
+#elif defined(DOMCS_LOCK)
+#include "DOMCS.h"
 #endif
 
 struct OMCSLock {
@@ -20,6 +22,11 @@ struct OMCSLock {
   using Context = omcs_impl::OMCSQNode;
   static constexpr uint64_t kInvalidVersion = omcs_impl::OMCSLock::kInvalidVersion;
   static constexpr const char *name = "OMCS Lock";
+#elif defined(DOMCS_LOCK)
+  using Lock = domcs::DOMCSLock;
+  using Context = domcs::DOMCSQNode;
+  static constexpr uint64_t kInvalidVersion = domcs::DOMCSLock::kInvalidVersion;
+  static constexpr const char *name = "DOMCS Lock";
 #elif defined(STDRW_LOCK)
   using Lock = std_lock::STDRWLock;
   using Context = uint64_t;
@@ -39,7 +46,7 @@ struct OMCSLock {
 
   Lock lock;
 
-#if defined(OMCS_LOCK)
+#if defined(OMCS_LOCK) || defined(DOMCS_LOCK)
   // Optimistic lock API
 
   bool isLocked() const { return lock.is_locked(); }
@@ -87,6 +94,18 @@ struct OMCSLock {
     needRestart = !lock.validate_read(startRead);
   }
 
+#if defined(DOMCS_LOCK)
+  // DOMCS API
+  bool writeLockOrBeginOrDelegate(Context *qnode, typename Context::TaskFunc task_func,
+                                  void* task_arg, size_t arg_size, bool &acquired) {
+    return lock.lock_begin_or_delegate(qnode, task_func, task_arg, arg_size, acquired);
+  }
+  domcs::DOMCSQNode* doTaskAndMoveNext(Context *qnode, bool &success) {
+    return lock.do_task_and_move_next(qnode, success);
+  }
+
+#endif 
+  
 #elif defined(RWLOCK)
   // Readers-writer lock API
 

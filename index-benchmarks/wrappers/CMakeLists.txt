@@ -75,6 +75,13 @@ foreach(page_size page_size_suffix IN ZIP_LISTS page_sizes page_size_suffixes)
     DEFINITIONS OMCS_LOCK BTREE_OMCS_LEAF_ONLY OMCS_OFFSET BTREE_PAGE_SIZE=${page_size}
     LIBRARIES numa
   )
+  
+  add_wrapper(
+    NAME btreedomcs_leaf${page_size_suffix}
+    SOURCE btreeolc_wrapper.cpp
+    DEFINITIONS DOMCS_LOCK OMCS_OFFSET OMCS_OFFSET_NUMA_QNODE OMCS_OP_READ BTREE_DOMCS_LEAF BTREE_PAGE_SIZE=${page_size}
+    LIBRARIES numa
+  )
 
   add_wrapper(
     NAME btreeomcs_leaf_op_read_gnp${page_size_suffix}
@@ -292,3 +299,8 @@ add_wrapper(
 
 add_executable(bwtree_wrapper_tests bwtree_wrapper_tests.cpp)
 target_link_libraries(bwtree_wrapper_tests gtest bwtree_wrapper pthread)
+
+add_executable(domcs_hang_repro domcs_hang_repro.cpp)
+target_compile_definitions(domcs_hang_repro PUBLIC DOMCS_LOCK OMCS_OFFSET OMCS_OFFSET_NUMA_QNODE OMCS_OP_READ BTREE_DOMCS_LEAF BTREE_PAGE_SIZE=4096)
+target_link_libraries(domcs_hang_repro numa pthread glog)
+
