@@ -49,3 +49,4 @@ plots/index/delegate_data_4K
 
 !CMakeLists.txt
 !requirements.txt
+index-benchmarks/CMakeFiles/

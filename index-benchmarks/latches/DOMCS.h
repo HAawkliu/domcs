@@ -94,8 +94,12 @@ struct alignas(CACHELINE_SIZE * 2) DOMCSQNode {
         return static_cast<void*>(version_group.response);
     }
     // Flags that the response has been written
-    inline void set_response_ready() {
-        version_group.response_ready.store(true, std::memory_order_release);
+    inline void set_response_ready(bool val) {
+        version_group.response_ready.store(val, std::memory_order_release);
+    }
+
+    inline bool is_response_ready() const {
+        return version_group.response_ready.load(std::memory_order_acquire);
     }
 
     inline void set_response(void* resp, size_t resp_size) {
@@ -306,8 +310,12 @@ class DOMCSLock {
     }
 
     DOMCSQNode *pred = DOMCSLock::get_qnode_ptr(version);
-    pred->set_next_group(qnode, task_func, task_arg, arg_size);
+    
     qnode->set_unreusable(true);
+    qnode->set_response_ready(false);
+    qnode->set_delegated(false);
+
+    pred->set_next_group(qnode, task_func, task_arg, arg_size);
 
     while (true) {
         if (qnode->is_delegated()) {
@@ -481,7 +489,7 @@ class DOMCSLock {
         // TaskFunc is responsible for casting and writing result to ResultPtr.
         task_func(qnode->get_task_arg(), next->get_response_ptr());
         
-        next->set_response_ready();
+        next->set_response_ready(true);
         success = true;
         qnode->set_unreusable(false);
         return next;
