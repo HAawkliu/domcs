@@ -17,7 +17,7 @@ class DOMCSLock;
 
 struct alignas(CACHELINE_SIZE * 2) DOMCSQNode {
     // TaskFunc receives: 1) Input Argument Ptr, 2) Output Response Buffer Ptr
-    using TaskFunc = void (*)(void* arg, void* result);
+    using TaskFunc = void (*)(void* arg_client, void* result, void* arg_server);
 
     // Group 1: Links and Task Data 
     struct alignas(CACHELINE_SIZE * 2) nextGroup {
@@ -475,7 +475,7 @@ class DOMCSLock {
     qnode->set_unreusable(false);
   }
 
-  DOMCSQNode* do_task_and_move_next(DOMCSQNode *qnode, bool &success) {
+  DOMCSQNode* do_task_and_move_next(DOMCSQNode *qnode, bool &success, void* server_arg) {
     assert(qnode != nullptr);
     success = false;
     DOMCSQNode* next = qnode->get_next();
@@ -487,7 +487,7 @@ class DOMCSLock {
     if (task_func != nullptr) {
         // Execute Task: (ArgPtr, ResultPtr)
         // TaskFunc is responsible for casting and writing result to ResultPtr.
-        task_func(qnode->get_task_arg(), next->get_response_ptr());
+        task_func(qnode->get_task_arg(), next->get_response_ptr(), server_arg);
         
         next->set_response_ready(true);
         success = true;

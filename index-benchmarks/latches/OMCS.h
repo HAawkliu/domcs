@@ -100,8 +100,8 @@ struct OMCSLock {
                                   void* task_arg, size_t arg_size, bool &acquired) {
     return lock.lock_begin_or_delegate(qnode, task_func, task_arg, arg_size, acquired);
   }
-  domcs::DOMCSQNode* doTaskAndMoveNext(Context *qnode, bool &success) {
-    return lock.do_task_and_move_next(qnode, success);
+  domcs::DOMCSQNode* doTaskAndMoveNext(Context *qnode, bool &success, void* server_arg = nullptr) {
+    return lock.do_task_and_move_next(qnode, success, server_arg);
   }
 
 #endif 
