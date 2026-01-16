@@ -65,19 +65,19 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
 
 
   struct ClientArgs{
+      TaskType task_type;
       Key k;
-  };
-
-  struct InsertTaskArgs : public ClientArgs {
       Value v;
   };
 
 
+
   
   
-  static void insertTask(void* arg, void* result_buffer, void* server_arg) {
-      InsertTaskArgs* args = static_cast<InsertTaskArgs*>(arg);
+  static void doTask(void* arg, void* result_buffer, void* server_arg) {
+      ClientArgs* args = static_cast<ClientArgs*>(arg);
       ServerArgs* sargs = static_cast<ServerArgs*>(server_arg);
+      if(args->task_type == TaskType::Insert) {
 #ifdef BTREE_DOMCS_COLLECT_AND_BATCH
       auto it = sargs->data_map.find(args->k);
       if(it == sargs->data_map.end() || it->second.first != TaskType::Insert) {
@@ -94,33 +94,27 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
       bool result = sargs->leaf->insert(args->k, args->v);
       if (result_buffer) *static_cast<uint64_t*>(result_buffer) = result ? 1 : 0;
 #endif
+      } else if(args->task_type == TaskType::Update) {
+#ifdef BTREE_DOMCS_COLLECT_AND_BATCH
+      sargs->data_map[args->k] = std::make_pair(TaskType::Update, args->v);
+      *static_cast<uint64_t*>(result_buffer) = 1; // Always return success for now
+#else
+      bool result = sargs->leaf->update(args->k, args->v);
+      if (result_buffer) *static_cast<uint64_t*>(result_buffer) = result ? 1 : 0;
+#endif
+      } else if(args->task_type == TaskType::Remove) {
+          // Currently no remove implementation
+          *static_cast<uint64_t*>(result_buffer) = 0; 
+
+      } else {
+          // Unknown task
+          *static_cast<uint64_t*>(result_buffer) = 0; 
+      }
   }
   
-  struct updateTaskArgs : public ClientArgs {
-      Value v;
-  };
 
-  static void updateTask(void* arg, void* result_buffer, void* server_arg) {
-        updateTaskArgs* args = static_cast<updateTaskArgs*>(arg);
-        ServerArgs* sargs = static_cast<ServerArgs*>(server_arg);
-#ifdef BTREE_DOMCS_COLLECT_AND_BATCH
-        sargs->data_map[args->k] = std::make_pair(TaskType::Update, args->v);
-        if (result_buffer) *static_cast<uint64_t*>(result_buffer) = 1; // Always return success for now
-#else
-        bool result = sargs->leaf->update(args->k, args->v);
-        if (result_buffer) *static_cast<uint64_t*>(result_buffer) = result ? 1 : 0;
-#endif
-  }
 
-  struct removeTaskArgs : public ClientArgs {
-  };
 
-  static void removeTask(void* arg, void* result_buffer, void* server_arg) {
-        removeTaskArgs* args = static_cast<removeTaskArgs*>(arg);
-        ServerArgs* sargs = static_cast<ServerArgs*>(server_arg);
-        // Simplification: no actual remove implemented
-        if (result_buffer) *static_cast<uint64_t*>(result_buffer) = 0;
-  }
 
   struct UnsafeNodeStack {
     // When used in optimistic bottom-up insertion, the stack holds references
@@ -163,7 +157,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
   };
   // --- Main Operations ---
   template <typename TaskFunc>
-  bool doWorkOptimistically(Key k, TaskFunc task_func, ClientArgs* task_arg, TaskType task_type) {
+  bool doWorkOptimistically(Key k, TaskFunc task_func, ClientArgs* task_arg) {
     int restartCount = 0;
     bool opread = false;
   restart:
@@ -345,12 +339,12 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         node->writeLockTurnOffOpRead();
       }
 #endif
-            switch (task_type) {
+            switch (task_arg->task_type) {
                 case TaskType::Insert:
-                    leaf->insert(static_cast<InsertTaskArgs*>(task_arg)->k, static_cast<InsertTaskArgs*>(task_arg)->v);
+                    leaf->insert(static_cast<ClientArgs*>(task_arg)->k, static_cast<ClientArgs*>(task_arg)->v);
                     break;
                 case TaskType::Update:
-                    leaf->update(static_cast<updateTaskArgs*>(task_arg)->k, static_cast<updateTaskArgs*>(task_arg)->v);
+                    leaf->update(static_cast<ClientArgs*>(task_arg)->k, static_cast<ClientArgs*>(task_arg)->v);
                     break;
                 case TaskType::Remove:
                     // Currently no remove implementation
@@ -428,23 +422,26 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
   } // End doWorkOptimistically
 
   bool insert(Key k, Value v) {
-      InsertTaskArgs args;
+      ClientArgs args;
+      args.task_type = TaskType::Insert;
       args.k = k;
       args.v = v;
-      return doWorkOptimistically(k, insertTask, &args, TaskType::Insert);
+      return doWorkOptimistically(k, doTask, &args);
   }
 
   bool remove(Key k) {
-      removeTaskArgs args;
+      ClientArgs args;
+      args.task_type = TaskType::Remove;
       args.k = k;
-      return doWorkOptimistically(k, removeTask, &args, TaskType::Remove);
+      return doWorkOptimistically(k, doTask, &args);
   }
 
   bool update(Key k, Value v) {
-      updateTaskArgs args;
+      ClientArgs args;
+      args.task_type = TaskType::Update;
       args.k = k;
       args.v = v;
-      return doWorkOptimistically(k, updateTask, &args, TaskType::Update);
+      return doWorkOptimistically(k, doTask, &args);
   }
 };
 

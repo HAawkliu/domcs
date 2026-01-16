@@ -46,6 +46,7 @@ __pycache__
 plots/index/data
 plots/index/delegate_data
 plots/index/delegate_data_4K
+plots/index/DOMCS_data
 
 !CMakeLists.txt
 !requirements.txt

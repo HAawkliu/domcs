@@ -121,7 +121,7 @@ inline QNode *get_available_qnode() {
   int qnode_id = (last_qnode_id + 1) % 4;
   while(true){
     QNode *qnode = &qnodes[qnode_id];
-    if (!qnode->is_unreusable()) {
+    if (qnode->is_available()) {
       last_qnode_id = qnode_id;
       new (qnode) QNode;
       return qnode;

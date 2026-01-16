@@ -13,107 +13,116 @@ namespace domcs {
 #define CACHELINE_SIZE 64
 #endif
 
+// Maximum size for task argument buffer 64 bytes
+#ifndef MAX_TASK_ARG_SIZE
+#define MAX_TASK_ARG_SIZE 64
+#endif
+
+// Maximum size for response buffer 128 bytes
+#ifndef MAX_RESPONSE_SIZE
+#define MAX_RESPONSE_SIZE 40
+#endif
+
 class DOMCSLock;
 
 struct alignas(CACHELINE_SIZE * 2) DOMCSQNode {
-    // TaskFunc receives: 1) Input Argument Ptr, 2) Output Response Buffer Ptr
+    
     using TaskFunc = void (*)(void* arg_client, void* result, void* arg_server);
-
-    // Group 1: Links and Task Data 
-    struct alignas(CACHELINE_SIZE * 2) nextGroup {
-        std::atomic<DOMCSQNode*> next = nullptr;
-        std::atomic<TaskFunc> task_func = nullptr;
-        char task_arg[CACHELINE_SIZE * 2 - sizeof(std::atomic<DOMCSQNode*>) - sizeof(std::atomic<TaskFunc>)] = {0};
-    };
-    nextGroup next_group;
-    static_assert(sizeof(nextGroup) == CACHELINE_SIZE * 2);
+    static constexpr uint8_t statAvailable = 0;
+    static constexpr uint8_t statUnavailable = 1;
+    static constexpr uint8_t statDelegated = 1 << 1;
+    static constexpr uint8_t statResponseReady = 1 << 2;
+    // Group 1: Links 
+    alignas (CACHELINE_SIZE * 2) std::atomic<DOMCSQNode*> next = nullptr;
 
     // Group 2: Status and Response Data
-    struct alignas (CACHELINE_SIZE * 2) versionGroup {
-        std::atomic<uint64_t> version {0};
-#ifndef NDEBUG
-        DOMCSLock *lock_;
-#endif
-        std::atomic<bool> delegated {false};
-        std::atomic<bool> unreusable {false};
-        std::atomic<bool> response_ready {false};
-#ifndef NDEBUG
-        alignas(8) char response[CACHELINE_SIZE * 2 - sizeof(std::atomic<uint64_t>) - sizeof(std::atomic<bool>) * 3 - sizeof(DOMCSLock*) - 5] = {0};
-#else
-        alignas(8) char response[CACHELINE_SIZE * 2 - sizeof(std::atomic<uint64_t>) - sizeof(std::atomic<bool>) * 3 - 5] = {0};
-#endif
+    struct alignas (CACHELINE_SIZE * 2) statGroup {
+        std::atomic<uint64_t> version {0}; // 8 bytes
+        alignas(8) std::atomic<uint8_t> stat {statAvailable}; // 8 bytes
+        alignas(8) TaskFunc task_func {nullptr}; // 8 bytes
+        alignas(8) char response[MAX_RESPONSE_SIZE] = {0}; // Response buffer (40 bytes)
+        alignas(8) char task_arg[MAX_TASK_ARG_SIZE] = {0}; // Task argument buffer (64 bytes)
+
     };
-    versionGroup version_group;
-    static_assert(sizeof(versionGroup) == CACHELINE_SIZE * 2);
+    statGroup stat_group;
+    static_assert(sizeof(statGroup) == CACHELINE_SIZE * 2);
     // No explicit padding needed at the end as struct size will be padded to alignment (256)
 
-#ifndef NDEBUG
-    void set_omcs(DOMCSLock *lock) { version_group.lock_ = lock; }
-    void assert_omcs(DOMCSLock *lock) { assert(version_group.lock_ == lock); }
-#endif
-    inline void set_next_group(DOMCSQNode *n, TaskFunc f, void* args, size_t arg_size) { 
+    inline void set_task(DOMCSQNode *n, TaskFunc f, void* args, size_t arg_size) { 
         
-        next_group.task_func.store(f, std::memory_order_relaxed);
-        assert(arg_size <= sizeof(next_group.task_arg));
+        stat_group.task_func = f;
+        assert(arg_size <= sizeof(stat_group.task_arg));
         if (arg_size > 0) {
-            memcpy(next_group.task_arg, args, arg_size);
+            memcpy(stat_group.task_arg, args, arg_size);
         }
-        next_group.next.store(n, std::memory_order_release);
     }
     inline void set_next(DOMCSQNode *n) {
-        next_group.next.store(n,  std::memory_order_release);
+        next.store(n,  std::memory_order_release);
     }   
-    inline DOMCSQNode *get_next() const { return next_group.next.load(std::memory_order_acquire); }
-    inline TaskFunc get_task_func() const { return next_group.task_func.load(std::memory_order_acquire); }
+    inline DOMCSQNode *get_next() const { return next.load(std::memory_order_acquire); }
+    inline TaskFunc get_task_func() const { return stat_group.task_func; }
 
-    inline void set_unreusable(bool val) {
-        version_group.unreusable.store(val, std::memory_order_release);
+    inline void set_available() {
+        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
+        tmp &= ~statUnavailable;
+        stat_group.stat.store(tmp, std::memory_order_release);
     }
-    inline bool is_unreusable() const {
-        return version_group.unreusable.load(std::memory_order_acquire);
+    inline void set_unavailable() {
+        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
+        tmp |= statUnavailable;
+        stat_group.stat.store(tmp, std::memory_order_release);
+    }
+    inline bool is_available() const {
+        return (stat_group.stat.load(std::memory_order_acquire) & statUnavailable) == 0;
     }
     inline bool is_delegated() const {
-        return version_group.delegated.load(std::memory_order_acquire);
+        return (stat_group.stat.load(std::memory_order_acquire) & statDelegated) != 0;
     }
-    inline void set_delegated(bool val) {
-        version_group.delegated.store(val, std::memory_order_release);
+    inline void set_delegated() {
+        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
+        tmp |= statDelegated;
+        stat_group.stat.store(tmp, std::memory_order_release);
     }
     inline uint64_t get_version() const {
-        return version_group.version.load(std::memory_order_acquire);
+        return stat_group.version.load(std::memory_order_acquire);
     }
     inline void set_version(uint64_t v) {
-        version_group.version.store(v, std::memory_order_release);
+        stat_group.version.store(v, std::memory_order_release);
     }
     inline void* get_task_arg() {
-        return static_cast<void*>(next_group.task_arg);
+        return static_cast<void*>(stat_group.task_arg);
     }
     
     // --- Response Buffer API ---
     // Returns pointer to response buffer where TaskFunc should write its result
     inline void* get_response_ptr() {
-        return static_cast<void*>(version_group.response);
+        return static_cast<void*>(stat_group.response);
     }
     // Flags that the response has been written
-    inline void set_response_ready(bool val) {
-        version_group.response_ready.store(val, std::memory_order_release);
+    inline void set_response_ready() {
+        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
+        tmp |= statResponseReady;
+        stat_group.stat.store(tmp, std::memory_order_release);
     }
 
     inline bool is_response_ready() const {
-        return version_group.response_ready.load(std::memory_order_acquire);
+        return (stat_group.stat.load(std::memory_order_acquire) & statResponseReady) != 0;
     }
 
     inline void set_response(void* resp, size_t resp_size) {
-        assert(resp_size <= sizeof(version_group.response));
+        assert(resp_size <= sizeof(stat_group.response));
         if (resp_size > 0) {
-            memcpy(static_cast<void*>(version_group.response), resp, resp_size);
+            memcpy(static_cast<void*>(stat_group.response), resp, resp_size);
         }
-        version_group.response_ready.store(true, std::memory_order_release);
+        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
+        tmp |= statResponseReady;
+        stat_group.stat.store(tmp, std::memory_order_release);
     }
     inline void* get_response() const {
-        if (!version_group.response_ready.load(std::memory_order_acquire)) {
+        if (!(stat_group.stat.load(std::memory_order_acquire) & statResponseReady)) {
             return nullptr;
         }
-        return static_cast<void*>(const_cast<char*>(version_group.response));
+        return static_cast<void*>(const_cast<char*>(stat_group.response));
     }
 };
 
@@ -247,9 +256,6 @@ class DOMCSLock {
   inline bool lock_begin(DOMCSQNode *qnode) {
     assert(qnode != nullptr);
 
-#ifndef NDEBUG
-    qnode->set_omcs(this);
-#endif
 
     qnode->set_next(nullptr);
     qnode->set_version(DOMCSLock::kInvalidVersion);
@@ -284,9 +290,13 @@ class DOMCSLock {
   inline bool lock_begin_or_delegate(DOMCSQNode *qnode, typename DOMCSQNode::TaskFunc task_func,
                                     void* task_arg, size_t arg_size, bool &acquired) {
     assert(qnode != nullptr);
-#ifndef NDEBUG
-    qnode->set_omcs(this);
-#endif
+    assert(qnode->is_available());
+
+    qnode->set_task(qnode, task_func, task_arg, arg_size);
+    qnode->set_unavailable();
+    qnode->set_next(nullptr);
+    qnode->set_version(DOMCSLock::kInvalidVersion);
+
     
     uint64_t self = DOMCSLock::make_qnode_ptr(qnode);
     uint64_t version = tail_.exchange(self);
@@ -310,12 +320,7 @@ class DOMCSLock {
     }
 
     DOMCSQNode *pred = DOMCSLock::get_qnode_ptr(version);
-    
-    qnode->set_unreusable(true);
-    qnode->set_response_ready(false);
-    qnode->set_delegated(false);
-
-    pred->set_next_group(qnode, task_func, task_arg, arg_size);
+    pred->set_next(qnode);
 
     while (true) {
         if (qnode->is_delegated()) {
@@ -346,9 +351,6 @@ class DOMCSLock {
   inline void lock(DOMCSQNode *qnode, Callback &&cb) {
     assert(qnode != nullptr);
 
-#ifndef NDEBUG
-    qnode->set_omcs(this);
-#endif
 
     qnode->set_next(nullptr);
     qnode->set_version(DOMCSLock::kInvalidVersion);
@@ -409,9 +411,7 @@ class DOMCSLock {
 
     assert(qnode != nullptr);
 
-#ifndef NDEBUG
-    qnode->set_omcs(this);
-#endif
+
 
     uint64_t v0 = version;
     uint64_t v1 = v0 + kVersionStride;
@@ -428,17 +428,13 @@ class DOMCSLock {
   void unlock(DOMCSQNode *qnode) {
     assert(qnode != nullptr);
 
-#ifndef NDEBUG
-    qnode->assert_omcs(this);
-#endif
-
     DOMCSQNode *succ = qnode->get_next();
     if (succ == nullptr) {
       uint64_t v0 = qnode->get_version();
       assert(!DOMCSLock::has_locked_bit(v0));
       uint64_t self = DOMCSLock::make_qnode_ptr(qnode);
       if (tail_.compare_exchange_strong(self, v0)) {
-        qnode->set_unreusable(false);
+        qnode->set_available();
         return;
       }
 
@@ -472,7 +468,7 @@ class DOMCSLock {
     uint64_t v1 = v0 + kVersionStride;
     assert(v1 != DOMCSLock::kInvalidVersion);
     succ->set_version(v1);
-    qnode->set_unreusable(false);
+    qnode->set_available();
   }
 
   DOMCSQNode* do_task_and_move_next(DOMCSQNode *qnode, bool &success, void* server_arg) {
@@ -482,16 +478,15 @@ class DOMCSLock {
     if(next == nullptr) {
         return nullptr;
     }
-    next->set_delegated(true);
-    auto task_func = qnode->get_task_func();
+    next->set_delegated();
+    auto task_func = next->get_task_func();
     if (task_func != nullptr) {
-        // Execute Task: (ArgPtr, ResultPtr)
         // TaskFunc is responsible for casting and writing result to ResultPtr.
-        task_func(qnode->get_task_arg(), next->get_response_ptr(), server_arg);
+        task_func(next->get_task_arg(), next->get_response_ptr(), server_arg);
         
-        next->set_response_ready(true);
+        next->set_response_ready();
         success = true;
-        qnode->set_unreusable(false);
+        qnode->set_available();
         return next;
     }
     return next;
