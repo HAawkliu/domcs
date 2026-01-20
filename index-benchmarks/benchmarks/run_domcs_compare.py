@@ -233,25 +233,95 @@ if __name__ == '__main__':
         'btreedomcs_leaf',
         'btreedomcs_leaf_return_after_response',
         'btreedomcs_leaf_collect_and_batch',
+        'btreedomcs_leaf_collect_response_after_batch',
+        'btreeomcs_leaf_op_read',  # Baseline OMCSlatch for reference
     ]
     labels = [
         'BTree DOMCS',
         'BTree DOMCS (Ret)',
         'BTree DOMCS (Batch)',
+        'BTree DOMCS (RespBatch)',
+        'BTree OPTIQL (Baseline)',
     ]
     
     # Threads config
-    threads = [1, 5, 10, 20, 30, 40, 60, 80]
+    threads = [1, 2, 5, 10, 16, 20, 30, 40, 50, 60, 70, 80]
 
-    print("Running DOMCS Comparison Benchmarks...")
+    print("Running DOMCS Comparison Benchmarks (Scalability)...")
     
     # 1. Update Only (SelfSimilar Skew=0.2)
     run_all_experiments('DOMCS-Compare', 'Update-only-selfsimilar', indexes, labels, threads, 
                         records=NUM_RECORDS, seconds=SECONDS, dense=True,
                         read_ratio=0.0, update_ratio=1.0, distribution='SELFSIMILAR', skew=0.2)
 
-    # 2. Balanced 50/50 (SelfSimilar Skew=0.2)
+    # 2. Write Heavy (Read 20%, Update 80%, SelfSimilar Skew=0.2)
+    run_all_experiments('DOMCS-Compare', 'Write-heavy-selfsimilar', indexes, labels, threads, 
+                        records=NUM_RECORDS, seconds=SECONDS, dense=True,
+                        read_ratio=0.2, update_ratio=0.8, distribution='SELFSIMILAR', skew=0.2)
+
+    # 3. Balanced 50/50 (SelfSimilar Skew=0.2)
     run_all_experiments('DOMCS-Compare', 'Balanced-selfsimilar', indexes, labels, threads, 
+                        records=NUM_RECORDS, seconds=SECONDS, dense=True,
+                        read_ratio=0.5, update_ratio=0.5, distribution='SELFSIMILAR', skew=0.2)
+    
+    # 4. Read Heavy (Read 80%, Update 20%, SelfSimilar Skew=0.2)
+    run_all_experiments('DOMCS-Compare', 'Read-heavy-selfsimilar', indexes, labels, threads, 
+                        records=NUM_RECORDS, seconds=SECONDS, dense=True,
+                        read_ratio=0.8, update_ratio=0.2, distribution='SELFSIMILAR', skew=0.2)
+
+    # 5. Balanced (Uniform)
+    run_all_experiments('DOMCS-Compare', 'Balanced-uniform', indexes, labels, threads, 
+                        records=NUM_RECORDS, seconds=SECONDS, dense=True,
+                        read_ratio=0.5, update_ratio=0.5, distribution='UNIFORM')                    
+
+    print("Running DOMCS Page Size Benchmarks...")
+    
+    # Page Size Tests
+    base_indexes = [
+        'btreedomcs_leaf',
+        'btreedomcs_leaf_return_after_response',
+        'btreedomcs_leaf_collect_and_batch',
+        'btreedomcs_leaf_collect_response_after_batch',
+        'btreeomcs_leaf_op_read', 
+    ]
+    
+    base_labels_map = {
+        'btreedomcs_leaf': 'BTree DOMCS',
+        'btreedomcs_leaf_return_after_response': 'BTree DOMCS (Ret)',
+        'btreedomcs_leaf_collect_and_batch': 'BTree DOMCS (Batch)',
+        'btreedomcs_leaf_collect_response_after_batch': 'BTree DOMCS (RespBatch)',
+        'btreeomcs_leaf_op_read': 'BTree OPTIQL (Baseline)'
+    }
+
+    # Matches CMake suffixes
+    page_size_suffices = ['', '_512', '_1K', '_2K', '_4K', '_8K', '_16K']
+    
+    ps_indexes = []
+    ps_labels = []
+
+    for base in base_indexes:
+        for suffix in page_size_suffices:
+            ps_indexes.append(base + suffix)
+            lbl = base_labels_map[base]
+            s_lbl = suffix if suffix else " (Default)"
+            ps_labels.append(f"{lbl} {s_lbl}")
+
+    # Low thread count or high? Usually page size impact is seen at high scalability or specific contention.
+    # run.py used 40 threads. We will stick to 40.
+    ps_threads = [40]
+
+    # Write-heavy
+    run_all_experiments('DOMCS-PageSize', 'Write-heavy-selfsimilar', ps_indexes, ps_labels, ps_threads, 
+                        records=NUM_RECORDS, seconds=SECONDS, dense=True,
+                        read_ratio=0.2, update_ratio=0.8, distribution='SELFSIMILAR', skew=0.2)
+
+    # Read-heavy
+    run_all_experiments('DOMCS-PageSize', 'Read-heavy-selfsimilar', ps_indexes, ps_labels, ps_threads, 
+                        records=NUM_RECORDS, seconds=SECONDS, dense=True,
+                        read_ratio=0.8, update_ratio=0.2, distribution='SELFSIMILAR', skew=0.2)
+
+    # Balanced
+    run_all_experiments('DOMCS-PageSize', 'Balanced-selfsimilar', ps_indexes, ps_labels, ps_threads, 
                         records=NUM_RECORDS, seconds=SECONDS, dense=True,
                         read_ratio=0.5, update_ratio=0.5, distribution='SELFSIMILAR', skew=0.2)
 

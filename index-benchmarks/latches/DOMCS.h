@@ -425,12 +425,12 @@ class DOMCSLock {
     return tail_.compare_exchange_strong(curr, self);
   }
 
-  void unlock(DOMCSQNode *qnode) {
+  void unlock(DOMCSQNode *qnode, uint64_t version) {
     assert(qnode != nullptr);
 
     DOMCSQNode *succ = qnode->get_next();
     if (succ == nullptr) {
-      uint64_t v0 = qnode->get_version();
+      uint64_t v0 = version;
       assert(!DOMCSLock::has_locked_bit(v0));
       uint64_t self = DOMCSLock::make_qnode_ptr(qnode);
       if (tail_.compare_exchange_strong(self, v0)) {
@@ -442,7 +442,7 @@ class DOMCSLock {
 #ifdef OMCS_OFFSET
       // Add a special "allow to read" bit together with my (new) version
       // number to give the readers a chance
-      tail_.fetch_or(kConsistentBit | qnode->get_version());
+      tail_.fetch_or(kConsistentBit | version);
 #else
       // Add a special "allow to read" bit to give the readers a chance
       tail_.fetch_or(kConsistentBit);
@@ -456,7 +456,7 @@ class DOMCSLock {
 #ifdef OMCS_OP_READ
       // Add a special "allow to read" bit to give the readers a chance
 #ifdef OMCS_OFFSET
-      tail_.fetch_or(kConsistentBit | qnode->get_version());
+      tail_.fetch_or(kConsistentBit | version);
 #else
       tail_.fetch_or(kConsistentBit);
 #endif
@@ -464,7 +464,7 @@ class DOMCSLock {
     }
 
     assert(succ != nullptr);
-    uint64_t v0 = qnode->get_version();
+    uint64_t v0 = version;
     uint64_t v1 = v0 + kVersionStride;
     assert(v1 != DOMCSLock::kInvalidVersion);
     succ->set_version(v1);
@@ -476,7 +476,7 @@ class DOMCSLock {
     success = false;
     DOMCSQNode* next = qnode->get_next();
     if(next == nullptr) {
-        return nullptr;
+        return qnode;
     }
     next->set_delegated();
     auto task_func = next->get_task_func();
@@ -489,7 +489,7 @@ class DOMCSLock {
         qnode->set_available();
         return next;
     }
-    return next;
+    return qnode;
   }
 
   uint64_t begin_read() const {
@@ -500,6 +500,30 @@ class DOMCSLock {
         return version;
       }
     }
+  }
+
+  DOMCSQNode* collect_and_move_next(DOMCSQNode *qnode, bool &success, void* server_arg) {
+    assert(qnode != nullptr);
+    success = false;
+    DOMCSQNode* next = qnode->get_next();
+    if(next == nullptr) {
+        return qnode;
+    }
+    next->set_delegated();
+    auto task_func = next->get_task_func();
+    if (task_func != nullptr) {
+        // TaskFunc is responsible for casting and writing result to ResultPtr.
+        // In this case, TaskFunc is collect function
+        task_func(next->get_task_arg(), next->get_response_ptr(), server_arg);
+        
+        // next->set_response_ready();
+        // do not response immidiately
+        success = true;
+        // qnode->set_available();
+        // do not set available immidiately
+        return next;
+    }
+    return qnode;
   }
 
   uint64_t try_begin_read(bool &restart) const {

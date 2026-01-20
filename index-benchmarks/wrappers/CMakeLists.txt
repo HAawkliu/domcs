@@ -98,6 +98,41 @@ foreach(page_size page_size_suffix IN ZIP_LISTS page_sizes page_size_suffixes)
   )
 
   add_wrapper(
+    NAME btreedomcs_leaf_collect_response_after_batch${page_size_suffix}
+    SOURCE btreeolc_wrapper.cpp
+    DEFINITIONS DOMCS_LOCK OMCS_OFFSET OMCS_OFFSET_NUMA_QNODE OMCS_OP_READ BTREE_DOMCS_LEAF BTREE_DOMCS_COLLECT_AND_BATCH BTREE_COLLECT_RESPONSE_AFTER_BATCH BTREE_DOMCS_RETURN_AFTER_RESPONSE BTREE_PAGE_SIZE=${page_size}
+    LIBRARIES numa
+  )
+  
+  add_wrapper(
+    NAME btreedomcs_leaf_collect_response_after_batch_record${page_size_suffix}
+    SOURCE btreeolc_wrapper.cpp
+    DEFINITIONS DOMCS_LOCK OMCS_OFFSET OMCS_OFFSET_NUMA_QNODE OMCS_OP_READ BTREE_DOMCS_LEAF BTREE_DOMCS_COLLECT_AND_BATCH BTREE_COLLECT_RESPONSE_AFTER_BATCH BTREE_DOMCS_RETURN_AFTER_RESPONSE BTREE_PAGE_SIZE=${page_size} BTREE_DELEGATION_RECORD
+    LIBRARIES numa
+  )
+
+  add_wrapper(
+    NAME btreedomcs_leaf_record${page_size_suffix}
+    SOURCE btreeolc_wrapper.cpp
+    DEFINITIONS DOMCS_LOCK OMCS_OFFSET OMCS_OFFSET_NUMA_QNODE OMCS_OP_READ BTREE_DOMCS_LEAF BTREE_PAGE_SIZE=${page_size} BTREE_DELEGATION_RECORD
+    LIBRARIES numa
+  )
+
+  add_wrapper(
+    NAME btreedomcs_leaf_return_after_response_record${page_size_suffix}
+    SOURCE btreeolc_wrapper.cpp
+    DEFINITIONS DOMCS_LOCK OMCS_OFFSET OMCS_OFFSET_NUMA_QNODE OMCS_OP_READ BTREE_DOMCS_LEAF BTREE_DOMCS_RETURN_AFTER_RESPONSE BTREE_PAGE_SIZE=${page_size} BTREE_DELEGATION_RECORD
+    LIBRARIES numa
+  )
+
+  add_wrapper(
+    NAME btreedomcs_leaf_collect_and_batch_record${page_size_suffix}
+    SOURCE btreeolc_wrapper.cpp
+    DEFINITIONS DOMCS_LOCK OMCS_OFFSET OMCS_OFFSET_NUMA_QNODE OMCS_OP_READ BTREE_DOMCS_LEAF BTREE_DOMCS_COLLECT_AND_BATCH BTREE_PAGE_SIZE=${page_size} BTREE_DELEGATION_RECORD
+    LIBRARIES numa
+  )
+
+  add_wrapper(
     NAME btreeomcs_leaf_op_read_gnp${page_size_suffix}
     SOURCE btreeolc_wrapper.cpp
     DEFINITIONS OMCS_LOCK BTREE_OMCS_LEAF_ONLY OMCS_OP_READ OMCS_OFFSET BTREE_PAGE_SIZE=${page_size}

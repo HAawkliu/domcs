@@ -83,8 +83,11 @@ struct OMCSLock {
     // FIXME(shiges): update [version]
     needRestart = !lock.try_lock(q, version);
   }
-
+#ifdef DOMCS_LOCK
+  void writeUnlock(Context *q, uint64_t version) { return lock.unlock(q, version); }
+#else
   void writeUnlock(Context *q) { return lock.unlock(q); }
+#endif
 
   void checkOrRestart(uint64_t startRead, bool &needRestart) const {
     readUnlockOrRestart(startRead, needRestart);
@@ -104,6 +107,9 @@ struct OMCSLock {
     return lock.do_task_and_move_next(qnode, success, server_arg);
   }
 
+  domcs::DOMCSQNode* collectAndMoveNext(Context *qnode, bool &success, void* server_arg = nullptr) {
+    return lock.collect_and_move_next(qnode, success, server_arg);
+  }
 #endif 
   
 #elif defined(RWLOCK)

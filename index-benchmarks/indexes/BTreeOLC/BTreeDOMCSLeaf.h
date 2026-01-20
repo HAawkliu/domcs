@@ -19,10 +19,39 @@
 #endif
 
 #ifndef MAX_DELEGATED_TASKS
-#define MAX_DELEGATED_TASKS 8
+#define MAX_DELEGATED_TASKS 32
 #endif
 
+#include <fstream>
+#include <mutex>
+
 namespace btreeolc {
+
+#ifdef BTREE_DELEGATION_RECORD
+struct DOMCSStats {
+
+    uint64_t server_sessions = 0;
+    uint64_t delegated_tasks = 0;
+    uint64_t delegation_chains = 0;
+    static std::mutex file_mutex;
+
+    ~DOMCSStats() {
+        if (server_sessions > 0) {
+            std::lock_guard<std::mutex> lock(file_mutex);
+            std::ofstream outfile("delegation_stats.log", std::ios_base::app);
+            outfile << "Thread " << pthread_self() 
+                      << ": Sessions: " << server_sessions 
+                      << ", Delegated: " << delegated_tasks 
+                      << ", Avg: " << (double)delegated_tasks / server_sessions
+                      << ", ChainAvg: " << (delegation_chains > 0 ? (double)delegated_tasks / delegation_chains : 0.0)
+                      << std::endl;
+        }
+    }
+};
+
+std::mutex DOMCSStats::file_mutex;
+static thread_local DOMCSStats t_stats;
+#endif
 
 template <class Key, class Value>
 struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
@@ -166,8 +195,10 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
 
     DEFINE_CONTEXT(q_);
     domcs::DOMCSQNode* q = &q_;
+
     UnsafeNodeStack read_nodes;
     uint64_t versionNode = OMCSLock::kInvalidVersion;
+    uint64_t versionLeaf = OMCSLock::kInvalidVersion;
     NodeBase *node = root;
     if (node->getType() == PageType::BTreeInner) {
       versionNode = node->readLockOrRestart(needRestart);
@@ -193,6 +224,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         return true;
 #endif 
       }
+      versionLeaf = q->get_version();
     }
     read_nodes.Push(node, versionNode);
     if (node != root) {
@@ -202,7 +234,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                 node->writeLockTurnOffOpRead();
             }   
 #endif
-        node->writeUnlock(q);
+        node->writeUnlock(q, versionLeaf);
       }
       goto restart;
     }
@@ -246,6 +278,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
             return true; 
 #endif
         }
+        versionLeaf = q->get_version();
         auto next_leaf = static_cast<BTreeLeaf<Key, Value> *>(next);
         if (!next_leaf->isFull()) {
           release_ancestors = true;
@@ -259,7 +292,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                 next->writeLockTurnOffOpRead();
             }
 #endif   
-            next->writeUnlock(q);
+            next->writeUnlock(q, versionLeaf);
         }        
         goto restart;
       }
@@ -287,7 +320,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                 node->writeLockTurnOffOpRead();
             }
 #endif
-        node->writeUnlock(q);
+        node->writeUnlock(q, versionLeaf);
         goto restart;
       }
       Key sep;
@@ -296,7 +329,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         // [leaf] has to be root
         assert(root == leaf);
         makeRoot(sep, leaf, newNode);
-        node->writeUnlock(q);
+        node->writeUnlock(q, versionLeaf);
       } else {
 #ifdef OMCS_OP_READ
             if(opread) {
@@ -304,7 +337,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
             }
 #endif
         // [leaf] has a parent
-        node->writeUnlock(q);
+        node->writeUnlock(q, versionLeaf);
         while (read_nodes.Size() > 1) {
           auto [n, version] = read_nodes.Pop();
           assert(n->getType() == PageType::BTreeInner);
@@ -333,7 +366,11 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
       // no need to split, just insert into [leaf]
       assert(read_nodes.Size() == 1);
       
-      if(q->get_next() != nullptr) {
+#ifdef BTREE_DELEGATION_RECORD
+      t_stats.server_sessions++;
+#endif
+
+      if(q->get_next() == nullptr) {
 #if defined(OMCS_OP_READ)
       if(opread) {
         node->writeLockTurnOffOpRead();
@@ -350,25 +387,46 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                     // Currently no remove implementation
                     break;
             }
-            node->writeUnlock(q);
+            node->writeUnlock(q, versionLeaf);
             return true;
       }
 
       uint64_t task_result_buffer = 0; 
 #ifdef BTREE_DOMCS_COLLECT_AND_BATCH
+#ifdef BTREE_DELEGATION_RECORD
+      if(q->get_next() != nullptr) t_stats.delegation_chains++;
+#endif
       ServerArgs sargs;
       sargs.data_map = std::unordered_map<Key, std::pair<TaskType, Value>>();
       sargs.insert_cnt = 0;
-      task_func(task_arg, &task_result_buffer, &sargs); 
+      
+      task_func(task_arg, &task_result_buffer, &sargs);
+#ifdef BTREE_COLLECT_RESPONSE_AFTER_BATCH 
+      std::vector<domcs::DOMCSQNode*> collected_nodes;
+      collected_nodes.push_back(q);
+#endif
       int max_insert = leaf->maxEntries - leaf->count;
       int cnt = 0;
-      while(max_insert - 1 > sargs.insert_cnt && cnt < MAX_DELEGATED_TASKS) {
+      while(max_insert > sargs.insert_cnt && cnt < MAX_DELEGATED_TASKS) {
         cnt++;
         bool success = false;
         if(q->get_next() == nullptr) {
             break;
         }
+#ifdef BTREE_COLLECT_RESPONSE_AFTER_BATCH
+        q = node->collectAndMoveNext(q, success, &sargs);
+#else
         q = node->doTaskAndMoveNext(q, success, &sargs);
+#endif
+
+#ifdef BTREE_DELEGATION_RECORD
+        if(success) t_stats.delegated_tasks++;
+#endif
+
+#ifdef BTREE_COLLECT_RESPONSE_AFTER_BATCH
+        if(success) collected_nodes.push_back(q);
+#endif
+
         if(success == false) {
             break;
         }
@@ -378,6 +436,9 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         if(opread) {
         node->writeLockTurnOffOpRead();
         }
+#endif
+#ifdef BTREE_DELEGATION_RECORD
+      if(q->get_next() != nullptr) t_stats.delegation_chains++;
 #endif
       ServerArgs server_args;
       server_args.leaf = leaf;
@@ -390,6 +451,9 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
             break;
         }
         q = node->doTaskAndMoveNext(q, success, &server_args);
+#ifdef BTREE_DELEGATION_RECORD
+        if(success) t_stats.delegated_tasks++;
+#endif
         if(success == false) {
             break;
         }
@@ -415,8 +479,14 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                   break;
           }
       }
+#ifdef BTREE_COLLECT_RESPONSE_AFTER_BATCH
+      for(auto node : collected_nodes){
+        node->set_response_ready();
+        if(node != q) node->set_available();  
+      }
 #endif
-      node->writeUnlock(q);
+#endif
+      node->writeUnlock(q, versionLeaf);
       return task_result_buffer == 1;
     }
   } // End doWorkOptimistically
