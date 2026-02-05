@@ -64,9 +64,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
   BTreeDOMCSLeaf() {
       std::cout << "BTree with DOMCS on leaf nodes." << std::endl;
       std::cout << "Page size (bytes): " << pageSize << std::endl;
-#ifdef BTREE_DOMCS_RETURN_AFTER_RESPONSE
-      std::cout << "Using BTREE_DOMCS_RETURN_AFTER_RESPONSE." << std::endl;
-#endif
+
 #ifdef BTREE_DOMCS_COLLECT_AND_BATCH
       std::cout << "Using BTREE_DOMCS_COLLECT_AND_BATCH." << std::endl;
 #endif
@@ -208,18 +206,17 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
       opread = node->writeLockOrBeginOrDelegate(q, task_func, task_arg, sizeof(*task_arg), acquired);
       if(!acquired) {
           
-#ifdef BTREE_DOMCS_RETURN_AFTER_RESPONSE
 
         while(!q->is_response_ready()) {
             _mm_pause();
         }
-        bool success = *static_cast<uint64_t*>(q->get_response_ptr()) == 1;
+        bool success = *static_cast<bool*>(q->get_response_ptr());
         if(success) {
             return true; 
         } else {
             goto restart; 
         }
-#else
+
         // Task has been delegated, just return
         return true;
 #endif 
@@ -263,17 +260,15 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         bool acquired = false;
         opread = next->writeLockOrBeginOrDelegate(q, task_func, task_arg, sizeof(*task_arg), acquired);
         if(!acquired) {
-#ifdef BTREE_DOMCS_RETURN_AFTER_RESPONSE
         while(!q->is_response_ready()) {
             _mm_pause();
         }
-        bool success = *static_cast<uint64_t*>(q->get_response_ptr()) == 1;
+        bool success = *static_cast<bool*>(q->get_response_ptr());
         if(success) {
             return true; 
         } else {
             goto restart; 
         }
-#else
             // Task has been delegated, just return
             return true; 
 #endif
