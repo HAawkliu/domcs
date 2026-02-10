@@ -27,31 +27,6 @@
 
 namespace btreeolc {
 
-#ifdef BTREE_DELEGATION_RECORD
-struct DOMCSStats {
-
-    uint64_t server_sessions = 0;
-    uint64_t delegated_tasks = 0;
-    uint64_t delegation_chains = 0;
-    static std::mutex file_mutex;
-
-    ~DOMCSStats() {
-        if (server_sessions > 0) {
-            std::lock_guard<std::mutex> lock(file_mutex);
-            std::ofstream outfile("delegation_stats.log", std::ios_base::app);
-            outfile << "Thread " << pthread_self() 
-                      << ": Sessions: " << server_sessions 
-                      << ", Delegated: " << delegated_tasks 
-                      << ", Avg: " << (double)delegated_tasks / server_sessions
-                      << ", ChainAvg: " << (delegation_chains > 0 ? (double)delegated_tasks / delegation_chains : 0.0)
-                      << std::endl;
-        }
-    }
-};
-
-std::mutex DOMCSStats::file_mutex;
-static thread_local DOMCSStats t_stats;
-#endif
 
 template <class Key, class Value>
 struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
@@ -64,10 +39,6 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
   BTreeDOMCSLeaf() {
       std::cout << "BTree with DOMCS on leaf nodes." << std::endl;
       std::cout << "Page size (bytes): " << pageSize << std::endl;
-
-#ifdef BTREE_DOMCS_COLLECT_AND_BATCH
-      std::cout << "Using BTREE_DOMCS_COLLECT_AND_BATCH." << std::endl;
-#endif
       root = new BTreeLeaf<Key, Value>();
   }
 
@@ -79,63 +50,49 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
       Remove
   };
 
-#ifdef BTREE_DOMCS_COLLECT_AND_BATCH
-  struct ServerArgs{
-    std::unordered_map<Key, std::pair<TaskType, Value>> data_map;
-    int insert_cnt = 0;
-  };
-#else
-  struct ServerArgs{
-      BTreeLeaf<Key, Value>* leaf;
-  };
-#endif
 
 
-  struct ClientArgs{
+  struct Args{
       TaskType task_type;
       Key k;
       Value v;
-  };
-
+      BTreeLeaf<Key, Value>* leaf;
+  }; 
+  
+  static_assert (sizeof(Args) <= 64, "Args size exceeds MAX_TASK_ARG_SIZE");
 
 
   
   
-  static void doTask(void* arg, void* result_buffer, void* server_arg) {
-      ClientArgs* args = static_cast<ClientArgs*>(arg);
-      ServerArgs* sargs = static_cast<ServerArgs*>(server_arg);
+  static void doTask(void* arg, void* result_buffer, bool &stop) {
+      Args* args = static_cast<Args*>(arg);
       if(args->task_type == TaskType::Insert) {
-#ifdef BTREE_DOMCS_COLLECT_AND_BATCH
-      auto it = sargs->data_map.find(args->k);
-      if(it == sargs->data_map.end() || it->second.first != TaskType::Insert) {
-          sargs->insert_cnt++;
-      }
-      sargs->data_map[args->k] = std::make_pair(TaskType::Insert, args->v);
-      *static_cast<uint64_t*>(result_buffer) = 1; // Always return success for now
-#else
-      if (sargs->leaf->isFull()) {
+      if (args->leaf->isFull()) {
            // Optionally write status to result_buffer
-           if (result_buffer) *static_cast<uint64_t*>(result_buffer) = 0; 
+           if (result_buffer) *static_cast<bool*>(result_buffer) = false; 
+           stop = true;
            return; 
       }
-      bool result = sargs->leaf->insert(args->k, args->v);
-      if (result_buffer) *static_cast<uint64_t*>(result_buffer) = result ? 1 : 0;
-#endif
-      } else if(args->task_type == TaskType::Update) {
-#ifdef BTREE_DOMCS_COLLECT_AND_BATCH
-      sargs->data_map[args->k] = std::make_pair(TaskType::Update, args->v);
-      *static_cast<uint64_t*>(result_buffer) = 1; // Always return success for now
+#ifdef OMCS_OP_READ
+      bool result = args->leaf->insert(args->k, args->v, true);
 #else
-      bool result = sargs->leaf->update(args->k, args->v);
-      if (result_buffer) *static_cast<uint64_t*>(result_buffer) = result ? 1 : 0;
+      bool result = args->leaf->insert(args->k, args->v);
 #endif
+      if (result_buffer) *static_cast<bool*>(result_buffer) = result;
+      } else if(args->task_type == TaskType::Update) {
+#ifdef OMCS_OP_READ
+      bool result = args->leaf->update(args->k, args->v, true);
+#else
+      bool result = args->leaf->update(args->k, args->v);
+#endif
+      if (result_buffer) *static_cast<bool*>(result_buffer) = result;
       } else if(args->task_type == TaskType::Remove) {
           // Currently no remove implementation
-          *static_cast<uint64_t*>(result_buffer) = 0; 
+          if (result_buffer) *static_cast<bool*>(result_buffer) = false; 
 
       } else {
           // Unknown task
-          *static_cast<uint64_t*>(result_buffer) = 0; 
+          if (result_buffer) *static_cast<bool*>(result_buffer) = false; 
       }
   }
   
@@ -184,7 +141,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
   };
   // --- Main Operations ---
   template <typename TaskFunc>
-  bool doWorkOptimistically(Key k, TaskFunc task_func, ClientArgs* task_arg) {
+  bool doWorkOptimistically(Key k, TaskFunc task_func, Args* task_arg) {
     int restartCount = 0;
     bool opread = false;
   restart:
@@ -202,11 +159,10 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
       versionNode = node->readLockOrRestart(needRestart);
       if (needRestart) goto restart;
     } else {
-      bool acquired = false;  
+      bool acquired = false;
+      task_arg->leaf = static_cast<BTreeLeaf<Key, Value> *>(node);
       opread = node->writeLockOrBeginOrDelegate(q, task_func, task_arg, sizeof(*task_arg), acquired);
       if(!acquired) {
-          
-
         while(!q->is_response_ready()) {
             _mm_pause();
         }
@@ -216,12 +172,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         } else {
             goto restart; 
         }
-
-        // Task has been delegated, just return
-        return true;
-#endif 
       }
-      versionLeaf = q->get_version();
     }
     read_nodes.Push(node, versionNode);
     if (node != root) {
@@ -231,7 +182,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                 node->writeLockTurnOffOpRead();
             }   
 #endif
-        node->writeUnlock(q, versionLeaf);
+        node->writeUnlock(q);
       }
       goto restart;
     }
@@ -258,6 +209,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
       } else {
         // [next] is a leaf node
         bool acquired = false;
+        task_arg->leaf = static_cast<BTreeLeaf<Key, Value> *>(next);
         opread = next->writeLockOrBeginOrDelegate(q, task_func, task_arg, sizeof(*task_arg), acquired);
         if(!acquired) {
         while(!q->is_response_ready()) {
@@ -269,11 +221,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         } else {
             goto restart; 
         }
-            // Task has been delegated, just return
-            return true; 
-#endif
         }
-        versionLeaf = q->get_version();
         auto next_leaf = static_cast<BTreeLeaf<Key, Value> *>(next);
         if (!next_leaf->isFull()) {
           release_ancestors = true;
@@ -287,7 +235,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                 next->writeLockTurnOffOpRead();
             }
 #endif   
-            next->writeUnlock(q, versionLeaf);
+            next->writeUnlock(q);
         }        
         goto restart;
       }
@@ -315,7 +263,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                 node->writeLockTurnOffOpRead();
             }
 #endif
-        node->writeUnlock(q, versionLeaf);
+        node->writeUnlock(q);
         goto restart;
       }
       Key sep;
@@ -324,7 +272,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         // [leaf] has to be root
         assert(root == leaf);
         makeRoot(sep, leaf, newNode);
-        node->writeUnlock(q, versionLeaf);
+        node->writeUnlock(q);
       } else {
 #ifdef OMCS_OP_READ
             if(opread) {
@@ -332,7 +280,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
             }
 #endif
         // [leaf] has a parent
-        node->writeUnlock(q, versionLeaf);
+        node->writeUnlock(q);
         while (read_nodes.Size() > 1) {
           auto [n, version] = read_nodes.Pop();
           assert(n->getType() == PageType::BTreeInner);
@@ -360,134 +308,32 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
     } else {
       // no need to split, just insert into [leaf]
       assert(read_nodes.Size() == 1);
-      
-#ifdef BTREE_DELEGATION_RECORD
-      t_stats.server_sessions++;
-#endif
-
-      if(q->get_next() == nullptr) {
-#if defined(OMCS_OP_READ)
-      if(opread) {
-        node->writeLockTurnOffOpRead();
-      }
-#endif
-            switch (task_arg->task_type) {
-                case TaskType::Insert:
-                    leaf->insert(static_cast<ClientArgs*>(task_arg)->k, static_cast<ClientArgs*>(task_arg)->v);
-                    break;
-                case TaskType::Update:
-                    leaf->update(static_cast<ClientArgs*>(task_arg)->k, static_cast<ClientArgs*>(task_arg)->v);
-                    break;
-                case TaskType::Remove:
-                    // Currently no remove implementation
-                    break;
-            }
-            node->writeUnlock(q, versionLeaf);
-            return true;
-      }
-
-      uint64_t task_result_buffer = 0; 
-#ifdef BTREE_DOMCS_COLLECT_AND_BATCH
-#ifdef BTREE_DELEGATION_RECORD
-      if(q->get_next() != nullptr) t_stats.delegation_chains++;
-#endif
-      ServerArgs sargs;
-      sargs.data_map = std::unordered_map<Key, std::pair<TaskType, Value>>();
-      sargs.insert_cnt = 0;
-      
-      task_func(task_arg, &task_result_buffer, &sargs);
-#ifdef BTREE_COLLECT_RESPONSE_AFTER_BATCH 
-      std::vector<domcs::DOMCSQNode*> collected_nodes;
-      collected_nodes.push_back(q);
-#endif
-      int max_insert = leaf->maxEntries - leaf->count;
-      int cnt = 0;
-      while(max_insert > sargs.insert_cnt && cnt < MAX_DELEGATED_TASKS) {
-        cnt++;
-        bool success = false;
-        if(q->get_next() == nullptr) {
-            break;
-        }
-#ifdef BTREE_COLLECT_RESPONSE_AFTER_BATCH
-        q = node->collectAndMoveNext(q, success, &sargs);
-#else
-        q = node->doTaskAndMoveNext(q, success, &sargs);
-#endif
-
-#ifdef BTREE_DELEGATION_RECORD
-        if(success) t_stats.delegated_tasks++;
-#endif
-
-#ifdef BTREE_COLLECT_RESPONSE_AFTER_BATCH
-        if(success) collected_nodes.push_back(q);
-#endif
-
-        if(success == false) {
-            break;
-        }
-      }
-#else
+      switch (task_arg->task_type) {
+        case TaskType::Insert:
 #ifdef OMCS_OP_READ
-        if(opread) {
-        node->writeLockTurnOffOpRead();
-        }
+          leaf->insert(static_cast<Args*>(task_arg)->k, static_cast<Args*>(task_arg)->v, opread);
+#else
+          leaf->insert(static_cast<Args*>(task_arg)->k, static_cast<Args*>(task_arg)->v);
 #endif
-#ifdef BTREE_DELEGATION_RECORD
-      if(q->get_next() != nullptr) t_stats.delegation_chains++;
-#endif
-      ServerArgs server_args;
-      server_args.leaf = leaf;
-      task_func(task_arg, &task_result_buffer, &server_args);
-      int cnt = 0;
-      while(!server_args.leaf->isFull() && cnt < MAX_DELEGATED_TASKS) {
-        cnt++;
-        bool success = false;
-        if(q->get_next() == nullptr) {
-            break;
-        }
-        q = node->doTaskAndMoveNext(q, success, &server_args);
-#ifdef BTREE_DELEGATION_RECORD
-        if(success) t_stats.delegated_tasks++;
-#endif
-        if(success == false) {
-            break;
-        }
-      }
-#endif
-
-#ifdef BTREE_DOMCS_COLLECT_AND_BATCH
+          break;
+        case TaskType::Update:
 #ifdef OMCS_OP_READ
-        if(opread) {
-        node->writeLockTurnOffOpRead();
-        }
+          leaf->update(static_cast<Args*>(task_arg)->k, static_cast<Args*>(task_arg)->v, opread);
+#else
+          leaf->update(static_cast<Args*>(task_arg)->k, static_cast<Args*>(task_arg)->v);
 #endif
-      for(const auto& [key, val_pair] : sargs.data_map) {
-          switch (val_pair.first) {
-              case TaskType::Insert:
-                  leaf->insert(key, val_pair.second);
-                  break;
-              case TaskType::Update:
-                  leaf->update(key, val_pair.second);
-                  break;
-              case TaskType::Remove:
-                  // Currently no remove implementation
-                  break;
-          }
+          break;
+        case TaskType::Remove:
+          // Currently no remove implementation
+          break;
       }
-#ifdef BTREE_COLLECT_RESPONSE_AFTER_BATCH
-      for(auto node : collected_nodes){
-        node->set_response_ready();
-        if(node != q) node->set_available();  
-      }
-#endif
-#endif
-      node->writeUnlock(q, versionLeaf);
-      return task_result_buffer == 1;
+      node->writeUnlockAndDelegate(q);
+      return true;
     }
   } // End doWorkOptimistically
 
   bool insert(Key k, Value v) {
-      ClientArgs args;
+      Args args;
       args.task_type = TaskType::Insert;
       args.k = k;
       args.v = v;
@@ -495,14 +341,14 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
   }
 
   bool remove(Key k) {
-      ClientArgs args;
+      Args args;
       args.task_type = TaskType::Remove;
       args.k = k;
       return doWorkOptimistically(k, doTask, &args);
   }
 
   bool update(Key k, Value v) {
-      ClientArgs args;
+      Args args;
       args.task_type = TaskType::Update;
       args.k = k;
       args.v = v;

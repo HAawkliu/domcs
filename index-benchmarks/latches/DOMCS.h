@@ -23,11 +23,15 @@ namespace domcs {
 #define MAX_RESPONSE_SIZE 40
 #endif
 
+#ifndef MAX_DELEGATED_TASKS
+#define MAX_DELEGATED_TASKS 32
+#endif
+
 class DOMCSLock;
 
 struct alignas(CACHELINE_SIZE * 2) DOMCSQNode {
     
-    using TaskFunc = void (*)(void* arg_client, void* result, void* arg_server);
+    using TaskFunc = void (*)(void* arg_client, void* result, bool &stop);
     static constexpr uint8_t statAvailable = 0;
     static constexpr uint8_t statUnavailable = 1;
     static constexpr uint8_t statDelegated = 1 << 1;
@@ -323,12 +327,8 @@ class DOMCSLock {
     pred->set_next(qnode);
 
     while (true) {
-        if (qnode->is_delegated()) {
-            acquired = false;
-            return true;
-        }
         if (qnode->get_version() != DOMCSLock::kInvalidVersion) {
-            acquired = true;
+            acquired = qnode->is_delegated() ? false : true;
             return true;
         }
     }
@@ -425,12 +425,12 @@ class DOMCSLock {
     return tail_.compare_exchange_strong(curr, self);
   }
 
-  void unlock(DOMCSQNode *qnode, uint64_t version) {
+  void unlock(DOMCSQNode *qnode) {
     assert(qnode != nullptr);
 
     DOMCSQNode *succ = qnode->get_next();
     if (succ == nullptr) {
-      uint64_t v0 = version;
+      uint64_t v0 = qnode->get_version();
       assert(!DOMCSLock::has_locked_bit(v0));
       uint64_t self = DOMCSLock::make_qnode_ptr(qnode);
       if (tail_.compare_exchange_strong(self, v0)) {
@@ -442,7 +442,7 @@ class DOMCSLock {
 #ifdef OMCS_OFFSET
       // Add a special "allow to read" bit together with my (new) version
       // number to give the readers a chance
-      tail_.fetch_or(kConsistentBit | version);
+      tail_.fetch_or(kConsistentBit | qnode->get_version());
 #else
       // Add a special "allow to read" bit to give the readers a chance
       tail_.fetch_or(kConsistentBit);
@@ -456,7 +456,7 @@ class DOMCSLock {
 #ifdef OMCS_OP_READ
       // Add a special "allow to read" bit to give the readers a chance
 #ifdef OMCS_OFFSET
-      tail_.fetch_or(kConsistentBit | version);
+      tail_.fetch_or(kConsistentBit | qnode->get_version());
 #else
       tail_.fetch_or(kConsistentBit);
 #endif
@@ -464,33 +464,77 @@ class DOMCSLock {
     }
 
     assert(succ != nullptr);
-    uint64_t v0 = version;
+    uint64_t v0 = qnode->get_version();
     uint64_t v1 = v0 + kVersionStride;
     assert(v1 != DOMCSLock::kInvalidVersion);
     succ->set_version(v1);
     qnode->set_available();
   }
 
-  DOMCSQNode* do_task_and_move_next(DOMCSQNode *qnode, bool &success, void* server_arg) {
+  void unlock_and_delegate(DOMCSQNode *qnode) {
     assert(qnode != nullptr);
-    success = false;
-    DOMCSQNode* next = qnode->get_next();
-    if(next == nullptr) {
-        return qnode;
+    DOMCSQNode *succ = qnode->get_next();
+    if (succ == nullptr) {
+      unlock(qnode);
+      return;
     }
-    next->set_delegated();
-    auto task_func = next->get_task_func();
-    if (task_func != nullptr) {
-        // TaskFunc is responsible for casting and writing result to ResultPtr.
-        task_func(next->get_task_arg(), next->get_response_ptr(), server_arg);
-        
-        next->set_response_ready();
-        success = true;
+
+    bool stop = false;
+    int cnt = 0;
+    while (!stop && cnt < MAX_DELEGATED_TASKS) {
+      cnt++;
+      if(succ == nullptr) { // no more successor, just release
+          break;
+      }
+      auto task_func = succ->get_task_func();
+      if (task_func != nullptr) {
+        uint64_t v0 = qnode->get_version();
+        uint64_t v1 = v0 + kVersionStride;
+        succ->set_delegated();
+        succ->set_version(v1);
         qnode->set_available();
-        return next;
+        qnode = succ;
+        // TaskFunc is responsible for casting and writing result to ResultPtr.
+        task_func(qnode->get_task_arg(), qnode->get_response_ptr(), stop);
+        qnode->set_response_ready();
+#ifdef OMCS_OP_READ
+      // Add a special "allow to read" bit to give the readers a chance
+#ifdef OMCS_OFFSET
+      tail_.fetch_or(kConsistentBit | v1);
+#else
+      tail_.fetch_or(kConsistentBit);
+#endif
+#endif
+        succ = qnode->get_next();
+      } else { // no task func, pass to successor
+
+        break;
+      }
     }
-    return qnode;
-  }
+    lock_turn_off_opread();
+    unlock(qnode);
+    }
+
+  // DOMCSQNode* do_task_and_move_next(DOMCSQNode *qnode, bool &success, void* server_arg) {
+  //   assert(qnode != nullptr);
+  //   success = false;
+  //   DOMCSQNode* next = qnode->get_next();
+  //   if(next == nullptr) {
+  //       return qnode;
+  //   }
+  //   next->set_delegated();
+  //   auto task_func = next->get_task_func();
+  //   if (task_func != nullptr) {
+  //       // TaskFunc is responsible for casting and writing result to ResultPtr.
+  //       task_func(next->get_task_arg(), next->get_response_ptr(), server_arg);
+        
+  //       next->set_response_ready();
+  //       success = true;
+  //       qnode->set_available();
+  //       return next;
+  //   }
+  //   return qnode;
+  // }
 
   uint64_t begin_read() const {
     while (true) {
@@ -502,29 +546,29 @@ class DOMCSLock {
     }
   }
 
-  DOMCSQNode* collect_and_move_next(DOMCSQNode *qnode, bool &success, void* server_arg) {
-    assert(qnode != nullptr);
-    success = false;
-    DOMCSQNode* next = qnode->get_next();
-    if(next == nullptr) {
-        return qnode;
-    }
-    next->set_delegated();
-    auto task_func = next->get_task_func();
-    if (task_func != nullptr) {
-        // TaskFunc is responsible for casting and writing result to ResultPtr.
-        // In this case, TaskFunc is collect function
-        task_func(next->get_task_arg(), next->get_response_ptr(), server_arg);
+  // DOMCSQNode* collect_and_move_next(DOMCSQNode *qnode, bool &success, void* server_arg) {
+  //   assert(qnode != nullptr);
+  //   success = false;
+  //   DOMCSQNode* next = qnode->get_next();
+  //   if(next == nullptr) {
+  //       return qnode;
+  //   }
+  //   next->set_delegated();
+  //   auto task_func = next->get_task_func();
+  //   if (task_func != nullptr) {
+  //       // TaskFunc is responsible for casting and writing result to ResultPtr.
+  //       // In this case, TaskFunc is collect function
+  //       task_func(next->get_task_arg(), next->get_response_ptr(), server_arg);
         
-        // next->set_response_ready();
-        // do not response immidiately
-        success = true;
-        // qnode->set_available();
-        // do not set available immidiately
-        return next;
-    }
-    return qnode;
-  }
+  //       // next->set_response_ready();
+  //       // do not response immidiately
+  //       success = true;
+  //       // qnode->set_available();
+  //       // do not set available immidiately
+  //       return next;
+  //   }
+  //   return qnode;
+  // }
 
   uint64_t try_begin_read(bool &restart) const {
     uint64_t version = tail_.load(std::memory_order_acquire);

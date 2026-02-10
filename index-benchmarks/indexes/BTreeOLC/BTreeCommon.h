@@ -111,6 +111,41 @@ struct BTreeLeaf : public NodeBase {
     return true;
   }
 
+#ifdef OMCS_OP_READ
+  bool insert(Key k, Payload p, bool opread) {
+    assert(count <= maxEntries);
+    if (count) {
+      unsigned pos = lowerBound(k);
+      if ((pos < count) && (data[pos].first == k)) {
+        // key already exists
+        if (opread) {
+          writeLockTurnOffOpRead();
+        }
+        return false;
+      }
+      if (opread) {
+        writeLockTurnOffOpRead();
+      }
+      memmove(data + pos + 1, data + pos, sizeof(KeyValueType) * (count - pos));
+      // memmove(payloads+pos+1,payloads+pos,sizeof(Payload)*(count-pos));
+      data[pos].first = k;
+      data[pos].second = p;
+    } else {
+      if (opread) {
+        writeLockTurnOffOpRead();
+      }
+      data[0].first = k;
+      data[0].second = p;
+    }
+    count++;
+    if (opread) {
+      writeLockTurnOffOpRead();
+    }
+    return true;
+  }
+#endif
+
+
   bool remove(Key k) {
     assert(count <= maxEntries);
     if (count) {
@@ -125,6 +160,28 @@ struct BTreeLeaf : public NodeBase {
     return false;
   }
 
+#ifdef OMCS_OP_READ
+  bool remove(Key k, bool opread) {
+    assert(count <= maxEntries);
+    if (count) {
+      unsigned pos = lowerBound(k);
+      if ((pos < count) && (data[pos].first == k)) {
+        // key found
+        if (opread) {
+          writeLockTurnOffOpRead();
+        }
+        memmove(data + pos, data + pos + 1, sizeof(KeyValueType)  * (count - pos));
+        count--;
+        return true;
+      }
+    }
+    if (opread) {
+      writeLockTurnOffOpRead();
+    }
+    return false;
+  }
+#endif
+
   bool update(Key k, Payload p) {
     assert(count <= maxEntries);
     if (count) {
@@ -138,7 +195,7 @@ struct BTreeLeaf : public NodeBase {
     return false;
   }
 
-#if defined(OMCS_OP_READ_NEW_API)
+#if defined(OMCS_OP_READ)
   bool update(Key k, Payload p, bool opread) {
     assert(count <= maxEntries);
     if (count) {

@@ -22,7 +22,7 @@ from common.numa import NUM_SOCKETS, NUM_CORES
 data_dir = '/home/wq/HawkLiu/optiql/plots/index/DOMCS_data'
 
 class PiBenchExperiment:
-    NUM_REPLICATES = 5  # User requested 5 repeats
+    NUM_REPLICATES = 5  
     opTypes = ['Insert', 'Read', 'Update', 'Remove', 'Scan']
     finishTypes = ['completed', 'succeeded']
 
@@ -230,17 +230,11 @@ if __name__ == '__main__':
 
     # Indexes to compare
     indexes = [
-        'btreedomcs_leaf',
-        'btreedomcs_leaf_return_after_response',
-        'btreedomcs_leaf_collect_and_batch',
-        'btreedomcs_leaf_collect_response_after_batch',
-        'btreeomcs_leaf_op_read',  # Baseline OMCSlatch for reference
+        'btreedomcs_leaf_4K',
+        'btreeomcs_leaf_op_read_4K',  # Baseline OMCSlatch for reference
     ]
     labels = [
         'BTree DOMCS',
-        'BTree DOMCS (Ret)',
-        'BTree DOMCS (Batch)',
-        'BTree DOMCS (RespBatch)',
         'BTree OPTIQL (Baseline)',
     ]
     
@@ -279,17 +273,11 @@ if __name__ == '__main__':
     # Page Size Tests
     base_indexes = [
         'btreedomcs_leaf',
-        'btreedomcs_leaf_return_after_response',
-        'btreedomcs_leaf_collect_and_batch',
-        'btreedomcs_leaf_collect_response_after_batch',
         'btreeomcs_leaf_op_read', 
     ]
     
     base_labels_map = {
         'btreedomcs_leaf': 'BTree DOMCS',
-        'btreedomcs_leaf_return_after_response': 'BTree DOMCS (Ret)',
-        'btreedomcs_leaf_collect_and_batch': 'BTree DOMCS (Batch)',
-        'btreedomcs_leaf_collect_response_after_batch': 'BTree DOMCS (RespBatch)',
         'btreeomcs_leaf_op_read': 'BTree OPTIQL (Baseline)'
     }
 

@@ -24,112 +24,193 @@ pd.options.display.max_rows = None
 # Logical cores (Hyperthreads): 56 (56-111)
 
 # Threads configuration for plotting
-threads = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110]
-x_labels = [1, 28, 56, 84, 112]
+threads = [1, 2, 5, 10, 16, 20, 30, 40, 50, 60, 70, 80]
+x_labels = [1, 20, 40, 60, 80]
 
-# DOMCS variants to compare
+# DOMCS variants to compare (Base names for page size, Full names for scalability if needed)
+# Order: DOMCS variants then Baseline
 indexes = [
-    'btreeomcs_leaf_op_read',
-    # 'btreedomcs_leaf',
-    'btreedomcs_leaf_return_after_response',
+    'btreedomcs_leaf_4K',
+    # 'btreedomcs_leaf_return_after_response',
     # 'btreedomcs_leaf_collect_and_batch',
-    'btreedomcs_leaf_collect_response_after_batch'
+    # 'btreedomcs_leaf_collect_response_after_batch',
+    'btreeomcs_leaf_op_read_4K',
 ]
 labels = [
-    'OptiQL',
     'DOMCS',
-    # 'DOMCS Return After Check',
-    'DOMCS Batch',
-    # 'DOMCS Batch Return After Check'
+    # 'DOMCS (Ret)',
+    # 'DOMCS (Batch)',
+    # 'DOMCS (RespBatch)',
+    'OptiQL (Baseline)',
 ]
 
-class PiBenchExperiment:
-    NUM_REPLICATES = 3 
+markers = ['x', 'o'] 
+
+def prepare_scalability_plot(ax, df, title, show_ylabel=False):
+    ax.yaxis.set_major_locator(MaxNLocator(5))
+    
+    # Filter and plot each index
+    for i, index in enumerate(indexes):
+        # Subset data
+        line = df[df['index'] == index]
+        if line.empty:
+            print(f"Warning: No data for index {index}")
+            continue
+            
+        sns.lineplot(data=line, x='thread', y='mean',
+                            marker=markers[i], markersize=8,
+                            linewidth=1.5, markeredgecolor='black', markeredgewidth=0.5,
+                            ax=ax, label=labels[i], legend=False)
+
+    ax.set_xticks(x_labels)
+    ax.grid(axis='y', alpha=0.4)
+    
+    # Add Shaded regions for NUMA/HT (Assuming 28/56 setup from comments)
+    ax.axvspan(28, 56, facecolor='0.2', alpha=0.10) # Cross Socket
+    ax.axvspan(56, 112, facecolor='0.2', alpha=0.20) # Hyperthreading
+    
+    ax.set_xlabel("Threads")
+    if show_ylabel:
+        ax.set_ylabel("Throughput (Million ops/s)")
+    else:
+            ax.set_ylabel("")
+    
+    ax.set_xlim([0, 85]) # Adjusted for max thread 80
+    ax.set_title(title, fontsize=11)
+    
+    # Format Y axis
+    ticks_y = ticker.FuncFormatter(lambda x, pos: '{0:g}'.format(x/1e6))
+    ax.yaxis.set_major_formatter(ticks_y)
+    ax.set_ylim(bottom=0)
+
+def plot_domcs_scalability():
+    print("Plotting Scalability...")
+    nrows = 1
+    ncols = 5
+
+    filenames = [
+        ('DOMCS-Compare-Write-heavy-selfsimilar-dense-digest.csv', 'Write-Heavy (Skewed)'),
+        ('DOMCS-Compare-Read-heavy-selfsimilar-dense-digest.csv', 'Read-Heavy (Skewed)'),
+        ('DOMCS-Compare-Balanced-selfsimilar-dense-digest.csv', 'Balanced (Skewed)'),
+        ('DOMCS-Compare-Update-only-selfsimilar-dense-digest.csv', 'Update-only (Skewed)'),
+        ('DOMCS-Compare-Balanced-uniform-dense-digest.csv', 'Balanced (Uniform)'),
+    ]
+
+    fig, axs = plt.subplots(nrows, ncols)
+    fig.set_size_inches(20.0, 4.0, forward=True) 
+    fig.subplots_adjust(wspace=0.25)
+
+    for i, (fname, title) in enumerate(filenames):
+        path = os.path.join('DOMCS_data', fname)
+        if os.path.exists(path):
+            df = pd.read_csv(path)
+            prepare_scalability_plot(axs[i], df, title, show_ylabel=(i==0))
+        else:
+            print(f"Skipping {fname} (Not found)")
+            axs[i].set_title(f"{title} (No Data)")
+            axs[i].set_axis_off()
+
+    # Legend
+    lines, _ = axs[0].get_legend_handles_labels()
+    fig.legend(lines, labels, loc='lower center', bbox_to_anchor=(
+        0.5, 0.02), ncol=len(labels), frameon=False)
+    
+    fig.subplots_adjust(left=0.04, right=0.99, bottom=0.20, top=0.9, wspace=0.25)
+    savefig(plt, 'DOMCS-Comparison-Scalability')
+
+
+def get_page_size(idx_name):
+    if idx_name.endswith('_16K'): return 16384
+    if idx_name.endswith('_8K'): return 8192
+    if idx_name.endswith('_4K'): return 4096
+    if idx_name.endswith('_2K'): return 2048
+    if idx_name.endswith('_1K'): return 1024
+    if idx_name.endswith('_512'): return 512
+    return 256
+
+def get_method(idx_name):
+    # Remove suffixes
+    name = re.sub(r'(_512|_1K|_2K|_4K|_8K|_16K)$', '', idx_name)
+    return name
+
+def prepare_pagesize_plot(ax, df_raw, title, show_ylabel=False):
+    ax.yaxis.set_major_locator(MaxNLocator(5))
+    
+    # Process dataframe
+    df = df_raw.copy()
+    df['PageSize'] = df['index'].apply(get_page_size)
+    df['Method'] = df['index'].apply(get_method)
+
+    # Filter and plot each base index
+    for i, index in enumerate(indexes): # indexes are base names
+        line = df[df['Method'] == index].sort_values('PageSize')
+        if line.empty:
+            continue
+        
+        sns.lineplot(data=line, x='PageSize', y='mean',
+                            marker=markers[i], markersize=8,
+                            linewidth=1.5, markeredgecolor='black', markeredgewidth=0.5,
+                            ax=ax, label=labels[i], legend=False)
+
+    ax.set_xscale('log')
+    # Custom ticks for page sizes
+    page_sizes = [256, 512, 1024, 2048, 4096, 8192, 16384]
+    ax.set_xticks(page_sizes)
+    ax.set_xticklabels(['256', '512', '1K', '2K', '4K', '8K', '16K'])
+    ax.grid(axis='y', alpha=0.4)
+    
+    ax.set_xlabel("Page Size (Bytes)")
+    if show_ylabel:
+        ax.set_ylabel("Throughput (Million ops/s)")
+    else:
+            ax.set_ylabel("")
+    
+    ax.set_title(title, fontsize=11)
+    
+    ticks_y = ticker.FuncFormatter(lambda x, pos: '{0:g}'.format(x/1e6))
+    ax.yaxis.set_major_formatter(ticks_y)
+    ax.set_ylim(bottom=0)
+
+
+def plot_domcs_pagesize():
+    print("Plotting Page Size...")
+    nrows = 1
+    ncols = 3
+
+    filenames = [
+        ('DOMCS-PageSize-Write-heavy-selfsimilar-dense-digest.csv', 'Write-Heavy (Skewed) @ 40T'),
+        ('DOMCS-PageSize-Read-heavy-selfsimilar-dense-digest.csv', 'Read-Heavy (Skewed) @ 40T'),
+        ('DOMCS-PageSize-Balanced-selfsimilar-dense-digest.csv', 'Balanced (Skewed) @ 40T'),
+    ]
+
+    fig, axs = plt.subplots(nrows, ncols)
+    fig.set_size_inches(13.5, 4.0, forward=True) 
+    fig.subplots_adjust(wspace=0.25)
+
+    for i, (fname, title) in enumerate(filenames):
+        path = os.path.join('DOMCS_data', fname)
+        if os.path.exists(path):
+            df = pd.read_csv(path)
+            prepare_pagesize_plot(axs[i], df, title, show_ylabel=(i==0))
+        else:
+            print(f"Skipping {fname} (Not found)")
+            axs[i].set_title(f"{title} (No Data)")
+            axs[i].set_axis_off()
+
+    # Legend
+    lines, _ = axs[0].get_legend_handles_labels()
+    fig.legend(lines, labels, loc='lower center', bbox_to_anchor=(
+        0.5, 0.02), ncol=len(labels), frameon=False)
+    
+    fig.subplots_adjust(left=0.06, right=0.98, bottom=0.20, top=0.9, wspace=0.25)
+    savefig(plt, 'DOMCS-Comparison-PageSize')
+
 
 if __name__ == '__main__':
-    # Function to plot DOMCS comparison
-    def plot_domcs_comparison(key_type='dense-int'):
-        # Data configuration
-        nrows = 1
-        ncols = 3 # Balanced-skew, Update-only-skew, Balanced-uniform
-
-        # Load dataframes
-        df_balanced_skew = pd.read_csv(os.path.join('DOMCS_data', 'DOMCS-Compare-Balanced-selfsimilar-dense-digest.csv'))
-        df_update_skew = pd.read_csv(os.path.join('DOMCS_data', 'DOMCS-Compare-Update-only-selfsimilar-dense-digest.csv'))
-        # Note: The third file might not exist yet if only 2 scripts were run, but user asked for it.
-        # I'll try to load it, if it fails I'll let the user know, or I should have checked existence first.
-        # Based on file listing it exists: DOMCS-Compare-Balanced-uniform-dense-digest.csv
-        df_balanced_uniform = pd.read_csv(os.path.join('DOMCS_data', 'DOMCS-Compare-Balanced-uniform-dense-digest.csv'))
-        
-        # markers = ['x', 'o', 's', '^', 'D'] # Adjusted for 5 lines
-        markers = ['x', 'o', 's'] # Adjusted for 4 lines
-        titles = [
-            'Balanced (Skewed)', 
-            'Update-only (Skewed)',
-            'Balanced (Uniform)'
-        ]
-        
-        fig, axs = plt.subplots(nrows, ncols)
-        fig.set_size_inches(13.5, 4.0, forward=True) # Widened for 3 columns
-        fig.subplots_adjust(wspace=0.25)
-        
-        # Helper to process each subplot
-        def process_subplot(ax, df, title_idx):
-            ax.yaxis.set_major_locator(MaxNLocator(5))
-            
-            # Filter and plot each index
-            for i, index in enumerate(indexes):
-                line = df[df['index'] == index]
-                sns.lineplot(data=line, x='thread', y='mean',
-                                 marker=markers[i], markersize=8,
-                                 linewidth=1.5, markeredgecolor='black', markeredgewidth=0.5,
-                                 ax=ax, label=labels[i], legend=False)
-
-            ax.set_xticks(x_labels)
-            
-            ax.grid(axis='y', alpha=0.4)
-            
-            # Add Shaded regions for NUMA/HT
-            ax.axvspan(28, 56, facecolor='0.2', alpha=0.10) # Cross Socket
-            ax.axvspan(56, 112, facecolor='0.2', alpha=0.20) # Hyperthreading
-            
-            ax.set_xlabel("Threads")
-            if title_idx == 0:
-                ax.set_ylabel("Throughput (Million ops/s)")
-            else:
-                 ax.set_ylabel("")
-            
-            ax.set_xlim([0, 112])
-            ax.set_title(titles[title_idx], fontsize=11)
-            
-            # Format Y axis
-            ticks_y = ticker.FuncFormatter(lambda x, pos: '{0:g}'.format(x/1e6))
-            ax.yaxis.set_major_formatter(ticks_y)
-            ax.set_ylim(bottom=0)
-
-        # Plot 1: Balanced Skewed
-        process_subplot(axs[0], df_balanced_skew, 0)
-        
-        # Plot 2: Update-only Skewed
-        process_subplot(axs[1], df_update_skew, 1)
-
-        # Plot 3: Balanced Uniform
-        process_subplot(axs[2], df_balanced_uniform, 2)
-
-        # Legend
-        lines, _ = axs[0].get_legend_handles_labels()
-        fig.legend(lines, labels, loc='lower center', bbox_to_anchor=(
-            0.5, 0.02), ncol=len(labels), frameon=False)
-        
-        # Adjust layout
-        fig.subplots_adjust(left=0.06, right=0.98, bottom=0.20, top=0.9, wspace=0.25)
-        
-        savefig(plt, 'DOMCS-Comparison')
-
     # Matplotlib settings
     plt.rcParams.update({'font.size': 10})
-    # plt.rcParams['text.usetex'] = True
-    # plt.rcParams['text.latex.preamble'] = '\\usepackage{libertine}\n\\usepackage{libertinust1math}\n\\usepackage[T1]{fontenc}'
     plt.rcParams["font.family"] = "serif"
 
-    plot_domcs_comparison()
+    plot_domcs_scalability()
+    plot_domcs_pagesize()
+
