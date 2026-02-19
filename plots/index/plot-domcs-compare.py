@@ -30,11 +30,11 @@ x_labels = [1, 20, 40, 60, 80]
 # DOMCS variants to compare (Base names for page size, Full names for scalability if needed)
 # Order: DOMCS variants then Baseline
 indexes = [
-    'btreedomcs_leaf_4K',
+    'btreedomcs_leaf',
     # 'btreedomcs_leaf_return_after_response',
     # 'btreedomcs_leaf_collect_and_batch',
     # 'btreedomcs_leaf_collect_response_after_batch',
-    'btreeomcs_leaf_op_read_4K',
+    'btreeomcs_leaf_op_read',
 ]
 labels = [
     'DOMCS',

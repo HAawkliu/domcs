@@ -13,9 +13,9 @@
 
 // Define macros for DOMCS Context
 #if defined(OMCS_OFFSET)
-#define DEFINE_CONTEXT(q) domcs::DOMCSQNode &q = *offset::get_available_qnode()
+#define DEFINE_CONTEXT(q, i) OMCSLock::Context &q = *offset::get_available_qnode()
 #else
-#define DEFINE_CONTEXT(q) domcs::DOMCSQNode q
+#define DEFINE_CONTEXT(q, i) OMCSLock::Context q
 #endif
 
 #ifndef MAX_DELEGATED_TASKS
@@ -99,7 +99,6 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
 
 
 
-
   struct UnsafeNodeStack {
     // When used in optimistic bottom-up insertion, the stack holds references
     // to nodes that are not exclusively latched, and upgrades them after
@@ -148,8 +147,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
     if (restartCount++) yield(restartCount);
     bool needRestart = false;
 
-    DEFINE_CONTEXT(q_);
-    domcs::DOMCSQNode* q = &q_;
+    DEFINE_CONTEXT(q, 0);
 
     UnsafeNodeStack read_nodes;
     uint64_t versionNode = OMCSLock::kInvalidVersion;
@@ -161,12 +159,9 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
     } else {
       bool acquired = false;
       task_arg->leaf = static_cast<BTreeLeaf<Key, Value> *>(node);
-      opread = node->writeLockOrBeginOrDelegate(q, task_func, task_arg, sizeof(*task_arg), acquired);
+      opread = node->writeLockOrBeginOrDelegate(&q, task_func, task_arg, sizeof(*task_arg), acquired);
       if(!acquired) {
-        while(!q->is_response_ready()) {
-            _mm_pause();
-        }
-        bool success = *static_cast<bool*>(q->get_response_ptr());
+        bool success = *static_cast<bool*>(q.get_response_ptr());
         if(success) {
             return true; 
         } else {
@@ -182,7 +177,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                 node->writeLockTurnOffOpRead();
             }   
 #endif
-        node->writeUnlock(q);
+        node->writeUnlock(&q);
       }
       goto restart;
     }
@@ -210,12 +205,9 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         // [next] is a leaf node
         bool acquired = false;
         task_arg->leaf = static_cast<BTreeLeaf<Key, Value> *>(next);
-        opread = next->writeLockOrBeginOrDelegate(q, task_func, task_arg, sizeof(*task_arg), acquired);
+        opread = next->writeLockOrBeginOrDelegate(&q, task_func, task_arg, sizeof(*task_arg), acquired);
         if(!acquired) {
-        while(!q->is_response_ready()) {
-            _mm_pause();
-        }
-        bool success = *static_cast<bool*>(q->get_response_ptr());
+        bool success = *static_cast<bool*>(q.get_response_ptr());
         if(success) {
             return true; 
         } else {
@@ -235,7 +227,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                 next->writeLockTurnOffOpRead();
             }
 #endif   
-            next->writeUnlock(q);
+            next->writeUnlock(&q);
         }        
         goto restart;
       }
@@ -263,7 +255,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
                 node->writeLockTurnOffOpRead();
             }
 #endif
-        node->writeUnlock(q);
+        node->writeUnlock(&q);
         goto restart;
       }
       Key sep;
@@ -272,7 +264,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
         // [leaf] has to be root
         assert(root == leaf);
         makeRoot(sep, leaf, newNode);
-        node->writeUnlock(q);
+        node->writeUnlock(&q);
       } else {
 #ifdef OMCS_OP_READ
             if(opread) {
@@ -280,7 +272,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
             }
 #endif
         // [leaf] has a parent
-        node->writeUnlock(q);
+        node->writeUnlock(&q);
         while (read_nodes.Size() > 1) {
           auto [n, version] = read_nodes.Pop();
           assert(n->getType() == PageType::BTreeInner);
@@ -327,7 +319,7 @@ struct BTreeDOMCSLeaf : public BTreeBase<Key, Value> {
           // Currently no remove implementation
           break;
       }
-      node->writeUnlockAndDelegate(q);
+      node->writeUnlockAndDelegate(&q);
       return true;
     }
   } // End doWorkOptimistically

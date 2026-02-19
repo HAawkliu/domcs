@@ -230,8 +230,8 @@ if __name__ == '__main__':
 
     # Indexes to compare
     indexes = [
-        'btreedomcs_leaf_4K',
-        'btreeomcs_leaf_op_read_4K',  # Baseline OMCSlatch for reference
+        'btreedomcs_leaf',
+        'btreeomcs_leaf_op_read',  # Baseline OMCSlatch for reference
     ]
     labels = [
         'BTree DOMCS',

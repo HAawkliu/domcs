@@ -15,12 +15,12 @@ namespace domcs {
 
 // Maximum size for task argument buffer 64 bytes
 #ifndef MAX_TASK_ARG_SIZE
-#define MAX_TASK_ARG_SIZE 64
+#define MAX_TASK_ARG_SIZE 104
 #endif
 
 // Maximum size for response buffer 128 bytes
 #ifndef MAX_RESPONSE_SIZE
-#define MAX_RESPONSE_SIZE 40
+#define MAX_RESPONSE_SIZE 120
 #endif
 
 #ifndef MAX_DELEGATED_TASKS
@@ -32,101 +32,91 @@ class DOMCSLock;
 struct alignas(CACHELINE_SIZE * 2) DOMCSQNode {
     
     using TaskFunc = void (*)(void* arg_client, void* result, bool &stop);
-    static constexpr uint8_t statAvailable = 0;
-    static constexpr uint8_t statUnavailable = 1;
-    static constexpr uint8_t statDelegated = 1 << 1;
-    static constexpr uint8_t statResponseReady = 1 << 2;
+    static constexpr uint64_t used = 1ull << 63;
+    static constexpr uint64_t delegated = 1ull << 62;
+    static constexpr uint64_t version_mask = ~(used | delegated);
+    static constexpr uint64_t status_mask = used | delegated;
+    
     // Group 1: Links 
-    alignas (CACHELINE_SIZE * 2) std::atomic<DOMCSQNode*> next = nullptr;
+    struct alignas (CACHELINE_SIZE * 2) linkGroup {
+        std::atomic<DOMCSQNode*> next = nullptr; // Version number for this node (8 bytes) 
+        alignas(8) char response[MAX_RESPONSE_SIZE] = {0}; // Response buffer (120 bytes)
+    };
+
+    linkGroup link_group;
+    static_assert(sizeof(linkGroup) == CACHELINE_SIZE * 2);
 
     // Group 2: Status and Response Data
-    struct alignas (CACHELINE_SIZE * 2) statGroup {
+    struct alignas (CACHELINE_SIZE * 2) versionGroup {
         std::atomic<uint64_t> version {0}; // 8 bytes
-        alignas(8) std::atomic<uint8_t> stat {statAvailable}; // 8 bytes
         alignas(8) TaskFunc task_func {nullptr}; // 8 bytes
-        alignas(8) char response[MAX_RESPONSE_SIZE] = {0}; // Response buffer (40 bytes)
-        alignas(8) char task_arg[MAX_TASK_ARG_SIZE] = {0}; // Task argument buffer (64 bytes)
+        alignas(8) char task_arg[MAX_TASK_ARG_SIZE] = {0}; // Task argument buffer (112 bytes)
 
     };
-    statGroup stat_group;
-    static_assert(sizeof(statGroup) == CACHELINE_SIZE * 2);
+    versionGroup version_group;
+    static_assert(sizeof(versionGroup) == CACHELINE_SIZE * 2);
     // No explicit padding needed at the end as struct size will be padded to alignment (256)
 
     inline void set_task(DOMCSQNode *n, TaskFunc f, void* args, size_t arg_size) { 
         
-        stat_group.task_func = f;
-        assert(arg_size <= sizeof(stat_group.task_arg));
+        version_group.task_func = f;
+        assert(arg_size <= sizeof(version_group.task_arg));
         if (arg_size > 0) {
-            memcpy(stat_group.task_arg, args, arg_size);
+            memcpy(version_group.task_arg, args, arg_size);
         }
     }
     inline void set_next(DOMCSQNode *n) {
-        next.store(n,  std::memory_order_release);
+        link_group.next.store(n,  std::memory_order_release);
     }   
-    inline DOMCSQNode *get_next() const { return next.load(std::memory_order_acquire); }
-    inline TaskFunc get_task_func() const { return stat_group.task_func; }
+    inline DOMCSQNode *get_next() const { return link_group.next.load(std::memory_order_acquire); }
+    inline TaskFunc get_task_func() const { return version_group.task_func; }
 
-    inline void set_available() {
-        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
-        tmp &= ~statUnavailable;
-        stat_group.stat.store(tmp, std::memory_order_release);
-    }
-    inline void set_unavailable() {
-        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
-        tmp |= statUnavailable;
-        stat_group.stat.store(tmp, std::memory_order_release);
-    }
-    inline bool is_available() const {
-        return (stat_group.stat.load(std::memory_order_acquire) & statUnavailable) == 0;
-    }
-    inline bool is_delegated() const {
-        return (stat_group.stat.load(std::memory_order_acquire) & statDelegated) != 0;
-    }
-    inline void set_delegated() {
-        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
-        tmp |= statDelegated;
-        stat_group.stat.store(tmp, std::memory_order_release);
+    
+    inline void set_delegated(uint64_t v) {
+        uint64_t v0 = version_group.version.load(std::memory_order_acquire);
+        uint64_t v1 = (v0 & DOMCSQNode::used) | DOMCSQNode::delegated | (v & DOMCSQNode::version_mask);
+        version_group.version.store(v1, std::memory_order_release);
     }
     inline uint64_t get_version() const {
-        return stat_group.version.load(std::memory_order_acquire);
+        return version_group.version.load(std::memory_order_acquire);
     }
     inline void set_version(uint64_t v) {
-        stat_group.version.store(v, std::memory_order_release);
+        uint64_t v0 = version_group.version.load(std::memory_order_acquire);
+        uint64_t v1 = (v0 & DOMCSQNode::status_mask) | (v & DOMCSQNode::version_mask);
+        version_group.version.store(v1, std::memory_order_release);
     }
     inline void* get_task_arg() {
-        return static_cast<void*>(stat_group.task_arg);
+        return static_cast<void*>(version_group.task_arg);
     }
     
+    inline bool is_used() const {
+        return (version_group.version.load(std::memory_order_acquire) & DOMCSQNode::used) != 0;
+    }
+
+    inline void set_used() {
+        uint64_t v = version_group.version.load(std::memory_order_acquire);
+        version_group.version.store(v | DOMCSQNode::used, std::memory_order_release);
+    }
+
+    inline void clear_used() {
+        uint64_t v = version_group.version.load(std::memory_order_acquire);
+        version_group.version.store(v & ~DOMCSQNode::used, std::memory_order_release);
+    }
+
+    inline void clear_and_set_used(){
+        version_group.version.store(DOMCSQNode::used, std::memory_order_release);
+    }
+
     // --- Response Buffer API ---
     // Returns pointer to response buffer where TaskFunc should write its result
     inline void* get_response_ptr() {
-        return static_cast<void*>(stat_group.response);
+        return static_cast<void*>(link_group.response);
     }
-    // Flags that the response has been written
-    inline void set_response_ready() {
-        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
-        tmp |= statResponseReady;
-        stat_group.stat.store(tmp, std::memory_order_release);
-    }
-
-    inline bool is_response_ready() const {
-        return (stat_group.stat.load(std::memory_order_acquire) & statResponseReady) != 0;
-    }
-
     inline void set_response(void* resp, size_t resp_size) {
-        assert(resp_size <= sizeof(stat_group.response));
+        assert(resp_size <= sizeof(link_group.response));
         if (resp_size > 0) {
-            memcpy(static_cast<void*>(stat_group.response), resp, resp_size);
+            memcpy(static_cast<void*>(link_group.response), resp, resp_size);
         }
-        uint8_t tmp = stat_group.stat.load(std::memory_order_acquire);
-        tmp |= statResponseReady;
-        stat_group.stat.store(tmp, std::memory_order_release);
-    }
-    inline void* get_response() const {
-        if (!(stat_group.stat.load(std::memory_order_acquire) & statResponseReady)) {
-            return nullptr;
-        }
-        return static_cast<void*>(const_cast<char*>(stat_group.response));
     }
 };
 
@@ -294,13 +284,12 @@ class DOMCSLock {
   inline bool lock_begin_or_delegate(DOMCSQNode *qnode, typename DOMCSQNode::TaskFunc task_func,
                                     void* task_arg, size_t arg_size, bool &acquired) {
     assert(qnode != nullptr);
-    assert(qnode->is_available());
 
     qnode->set_task(qnode, task_func, task_arg, arg_size);
-    qnode->set_unavailable();
     qnode->set_next(nullptr);
-    qnode->set_version(DOMCSLock::kInvalidVersion);
+    qnode->clear_and_set_used();
 
+    // LOG(INFO) << "lock_begin_or_delegate: qnode=" << qnode << " this=" << this << std::endl;
     
     uint64_t self = DOMCSLock::make_qnode_ptr(qnode);
     uint64_t version = tail_.exchange(self);
@@ -320,6 +309,7 @@ class DOMCSLock {
       uint64_t v1 = v0 + kVersionStride;
       qnode->set_version(v1);
       acquired = true;
+      // LOG(INFO) << "lock_begin_or_delegate: lock acquired, qnode=" << qnode << " this=" << this << std::endl;
       return false;
     }
 
@@ -327,9 +317,17 @@ class DOMCSLock {
     pred->set_next(qnode);
 
     while (true) {
-        if (qnode->get_version() != DOMCSLock::kInvalidVersion) {
-            acquired = qnode->is_delegated() ? false : true;
-            return true;
+        uint64_t v = qnode->get_version();
+        if ((v & DOMCSQNode::version_mask) != DOMCSLock::kInvalidVersion) {
+            if(v & DOMCSQNode::delegated) {
+                acquired = false;
+                // LOG(INFO) << "lock_begin_or_delegate: delegated, qnode=" << qnode << " this=" << this << std::endl;
+                return true;
+            } else {
+                acquired = true;
+                // LOG(INFO) << "lock_begin_or_delegate: lock acquired after wait, qnode=" << qnode << " this=" << this << std::endl;
+                return true;
+            }
         }
     }
   }
@@ -430,11 +428,12 @@ class DOMCSLock {
 
     DOMCSQNode *succ = qnode->get_next();
     if (succ == nullptr) {
-      uint64_t v0 = qnode->get_version();
+      uint64_t v0 = qnode->get_version() & kVersionMask;
       assert(!DOMCSLock::has_locked_bit(v0));
       uint64_t self = DOMCSLock::make_qnode_ptr(qnode);
       if (tail_.compare_exchange_strong(self, v0)) {
-        qnode->set_available();
+        qnode->clear_used();
+        // LOG(INFO) << "unlock: no successor, released lock, qnode=" << qnode << " this=" << this << " version=" << v0 << std::endl;
         return;
       }
 
@@ -442,7 +441,7 @@ class DOMCSLock {
 #ifdef OMCS_OFFSET
       // Add a special "allow to read" bit together with my (new) version
       // number to give the readers a chance
-      tail_.fetch_or(kConsistentBit | qnode->get_version());
+      tail_.fetch_or(kConsistentBit | (qnode->get_version() & kVersionMask));
 #else
       // Add a special "allow to read" bit to give the readers a chance
       tail_.fetch_or(kConsistentBit);
@@ -456,7 +455,7 @@ class DOMCSLock {
 #ifdef OMCS_OP_READ
       // Add a special "allow to read" bit to give the readers a chance
 #ifdef OMCS_OFFSET
-      tail_.fetch_or(kConsistentBit | qnode->get_version());
+      tail_.fetch_or(kConsistentBit | (qnode->get_version() & kVersionMask));
 #else
       tail_.fetch_or(kConsistentBit);
 #endif
@@ -464,11 +463,12 @@ class DOMCSLock {
     }
 
     assert(succ != nullptr);
-    uint64_t v0 = qnode->get_version();
+    uint64_t v0 = qnode->get_version() & kVersionMask;
     uint64_t v1 = v0 + kVersionStride;
     assert(v1 != DOMCSLock::kInvalidVersion);
     succ->set_version(v1);
-    qnode->set_available();
+    qnode->clear_used();
+    // LOG(INFO) << "unlock: delegated to successor, qnode=" << qnode << " this=" << this << " version=" << v1 << " succ=" << succ << std::endl;
   }
 
   void unlock_and_delegate(DOMCSQNode *qnode) {
@@ -481,6 +481,8 @@ class DOMCSLock {
 
     bool stop = false;
     int cnt = 0;
+    
+
     while (!stop && cnt < MAX_DELEGATED_TASKS) {
       cnt++;
       if(succ == nullptr) { // no more successor, just release
@@ -488,26 +490,30 @@ class DOMCSLock {
       }
       auto task_func = succ->get_task_func();
       if (task_func != nullptr) {
-        uint64_t v0 = qnode->get_version();
+        uint64_t v0 = qnode->get_version() & kVersionMask;
         uint64_t v1 = v0 + kVersionStride;
-        succ->set_delegated();
-        succ->set_version(v1);
-        qnode->set_available();
+        DOMCSQNode *tmp = qnode;
         qnode = succ;
+        tmp->clear_used();
         // TaskFunc is responsible for casting and writing result to ResultPtr.
         task_func(qnode->get_task_arg(), qnode->get_response_ptr(), stop);
-        qnode->set_response_ready();
+        qnode->set_delegated(v1);
+        // LOG(INFO) << "unlock_and_delegate: delegated task executed, qnode=" << qnode << " this=" << this << " version=" << v1 << std::endl;
+
+
+        if(cnt % 4 == 0) {
 #ifdef OMCS_OP_READ
       // Add a special "allow to read" bit to give the readers a chance
 #ifdef OMCS_OFFSET
-      tail_.fetch_or(kConsistentBit | v1);
+      tail_.fetch_or(kConsistentBit | v1, std::memory_order_release);
 #else
       tail_.fetch_or(kConsistentBit);
 #endif
 #endif
+        }
+
         succ = qnode->get_next();
       } else { // no task func, pass to successor
-
         break;
       }
     }

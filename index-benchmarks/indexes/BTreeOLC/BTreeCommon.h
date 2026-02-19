@@ -226,6 +226,14 @@ struct BTreeLeaf : public NodeBase {
     sep = data[count - 1].first;
     return newLeaf;
   }
+
+  void *copy_data(BTreeLeaf *dest) {
+    assert(dest != nullptr);
+    memcpy(dest->data, data, sizeof(KeyValueType) * count);
+    dest->count = count;
+    dest->next_leaf = next_leaf;
+    return dest;
+  }
 };
 
 template <class Key>
